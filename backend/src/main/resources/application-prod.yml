@@ -32,6 +32,9 @@ springdoc:
 
 app:
   upload-dir: ${UPLOAD_DIR:/data/uploads}
+  jwt:
+    # 生产必须由环境变量提供，缺失时启动失败，避免误用开发默认密钥
+    secret: ${APP_JWT_SECRET}
   bootstrap:
     enabled: ${APP_BOOTSTRAP_ENABLED:false}
     admin-username: ${APP_ADMIN_USERNAME:}

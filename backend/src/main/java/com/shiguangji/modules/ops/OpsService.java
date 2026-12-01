@@ -1,7 +1,6 @@
 package com.shiguangji.modules.ops;
 
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
-import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
 import com.shiguangji.common.dto.Dtos.ArbitrationDto;
 import com.shiguangji.common.dto.Dtos.CategoryStatDto;
 import com.shiguangji.common.dto.Dtos.ItemDto;
@@ -77,10 +76,10 @@ public class OpsService {
     }
 
     public List<ItemDto> pendingItems() {
-        return itemMapper.selectList(new LambdaQueryWrapper<Item>()
-                        .eq(Item::getStatus, "pending")
-                        .orderByAsc(Item::getCreatedAt))
-                .stream().map(item -> assembler.toDto(item, CurrentUser.id())).toList();
+        List<Item> items = itemMapper.selectList(new LambdaQueryWrapper<Item>()
+                .eq(Item::getStatus, "pending")
+                .orderByAsc(Item::getCreatedAt));
+        return assembler.toDtoList(items, CurrentUser.id());
     }
 
     @Transactional
@@ -110,13 +109,18 @@ public class OpsService {
             item.setRejectReason(null);
             item.setUpdatedAt(now);
             itemMapper.updateById(item);
-            ItemHistory history = new ItemHistory();
-            history.setItemId(itemId);
-            history.setEventType("created");
-            history.setEventTime(now);
-            history.setDescription("建档上架：" + item.getTitle());
-            history.setRelatedUserId(item.getCurrentHolderId());
-            historyMapper.insert(history);
+            // 只有首次上架写“建档”履历；再次上架的物品沿用原履历
+            Long historyCount = historyMapper.selectCount(new LambdaQueryWrapper<ItemHistory>()
+                    .eq(ItemHistory::getItemId, itemId));
+            if (historyCount == null || historyCount == 0) {
+                ItemHistory history = new ItemHistory();
+                history.setItemId(itemId);
+                history.setEventType("created");
+                history.setEventTime(now);
+                history.setDescription("建档上架：" + item.getTitle());
+                history.setRelatedUserId(item.getCurrentHolderId());
+                historyMapper.insert(history);
+            }
             notificationService.send(item.getCurrentHolderId(), "audit", "item", itemId,
                     "你的物品「" + item.getTitle() + "」已审核通过并上架。", "/item/" + itemId);
             matchBounties(item);
@@ -207,7 +211,7 @@ public class OpsService {
         arbitrationMapper.updateById(arbitration);
 
         if ("order".equals(arbitration.getObjectType())) {
-            TradeOrder order = orderMapper.selectById(arbitration.getObjectId());
+            TradeOrder order = orderMapper.lockByOrderNo(arbitration.getObjectId());
             if (order != null) {
                 settleOrder(order, result);
             }
@@ -220,26 +224,23 @@ public class OpsService {
     private void settleOrder(TradeOrder order, String result) {
         String orderNo = order.getOrderNo();
         if ("buyer".equals(result)) {
+            boolean paidToSeller = "completed".equals(order.getTradeStatus());
             if (!"refunded".equals(order.getAfterSaleStatus()) && order.getPaidAt() != null
                     && order.getAmount() != null && order.getAmount().compareTo(BigDecimal.ZERO) > 0) {
-                boolean paidToSeller = "completed".equals(order.getTradeStatus());
                 if (paidToSeller) {
-                    try {
-                        ledgerService.chargebackSeller(orderNo, order.getSellerId(), order.getAmount());
-                    } catch (BizException ignored) {
-                        // 卖家余额不足时不做扣回，仍按退款处理（差额由平台承担）
-                    }
+                    // 已完成订单：先从卖家钱包扣回（允许扣成负数），再原路退给买家
+                    ledgerService.chargebackSeller(orderNo, order.getSellerId(), order.getAmount());
                 }
                 ledgerService.refundToBuyer(orderNo, order.getBuyerId(), order.getAmount());
             }
             order.setAfterSaleStatus("refunded");
+            if (!paidToSeller) {
+                order.setTradeStatus("cancelled");
+                order.setCancelledAt(LocalDateTime.now());
+            }
             order.setUpdatedAt(LocalDateTime.now());
             orderMapper.updateById(order);
-            itemMapper.update(null, new LambdaUpdateWrapper<Item>()
-                    .eq(Item::getItemId, order.getItemId())
-                    .eq(Item::getStatus, "locked")
-                    .set(Item::getStatus, "on_sale")
-                    .set(Item::getUpdatedAt, LocalDateTime.now()));
+            revertItemAfterBuyerWins(order, paidToSeller);
             List<Review> reviews = reviewMapper.selectList(new LambdaQueryWrapper<Review>()
                     .eq(Review::getOrderNo, orderNo)
                     .ne(Review::getStatus, "void"));
@@ -264,11 +265,41 @@ public class OpsService {
                 "订单 " + orderNo + " 的仲裁已处理完毕。", orderNo);
     }
 
+    /**
+     * 支持买家后回滚物品：已完成订单退回卖家名下并写退货履历；
+     * 未完成订单解锁重新上架。
+     */
+    private void revertItemAfterBuyerWins(TradeOrder order, boolean paidToSeller) {
+        Item item = itemMapper.selectById(order.getItemId());
+        if (item == null) {
+            return;
+        }
+        if (paidToSeller && "completed".equals(item.getStatus())) {
+            // 物品仍在买家手里才回退；已再次上架/售出的不动归属
+            item.setCurrentHolderId(order.getSellerId());
+            ItemHistory history = new ItemHistory();
+            history.setItemId(item.getItemId());
+            history.setEventType("return");
+            history.setEventTime(LocalDateTime.now());
+            history.setDescription("仲裁退货：物品退回卖家");
+            history.setRelatedUserId(order.getBuyerId());
+            history.setOrderNo(order.getOrderNo());
+            historyMapper.insert(history);
+            item.setStatus("on_sale");
+            item.setUpdatedAt(LocalDateTime.now());
+            itemMapper.updateById(item);
+        } else if (!paidToSeller && "locked".equals(item.getStatus())) {
+            item.setStatus("on_sale");
+            item.setUpdatedAt(LocalDateTime.now());
+            itemMapper.updateById(item);
+        }
+    }
+
     private void rollbackCredit(String orderNo, Long userId) {
         Long exists = creditRecordMapper.selectCount(new LambdaQueryWrapper<CreditRecord>()
                 .eq(CreditRecord::getUserId, userId)
                 .eq(CreditRecord::getOrderNo, orderNo)
-                .eq(CreditRecord::getReason, "arbitration_rollback"));
+                .in(CreditRecord::getReason, "arbitration_rollback", "aftersale_rollback"));
         if (exists != null && exists > 0) {
             return;
         }

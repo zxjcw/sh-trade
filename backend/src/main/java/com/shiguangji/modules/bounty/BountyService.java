@@ -78,14 +78,22 @@ public class BountyService {
         }
         int toleranceDefault = properties.limits().bountyTolerance() == null
                 ? 20 : properties.limits().bountyTolerance();
+        String keyword = request.keyword() == null ? "" : request.keyword().trim();
+        if (keyword.length() > 64) {
+            throw BizException.badRequest("求购关键词最多 64 个字符");
+        }
+        BigDecimal tolerance = request.tolerance() == null
+                ? BigDecimal.valueOf(toleranceDefault) : request.tolerance();
+        if (tolerance.compareTo(BigDecimal.ZERO) < 0 || tolerance.compareTo(BigDecimal.valueOf(100)) > 0) {
+            throw BizException.badRequest("价格容差需在 0~100 之间");
+        }
         Bounty bounty = new Bounty();
         bounty.setBuyerId(me.getUserId());
         bounty.setCategoryId(request.categoryId());
-        bounty.setKeyword(request.keyword());
+        bounty.setKeyword(keyword);
         bounty.setBudget(request.budget());
         bounty.setConditionCode(normalizeCondition(request.condition()));
-        bounty.setPriceTolerance(request.tolerance() == null
-                ? BigDecimal.valueOf(toleranceDefault) : request.tolerance());
+        bounty.setPriceTolerance(tolerance);
         bounty.setStatus("open");
         bounty.setMatchCount(0);
         bounty.setCreatedAt(LocalDateTime.now());

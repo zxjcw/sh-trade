@@ -4,6 +4,7 @@ import com.shiguangji.common.api.ErrorCodes;
 import com.shiguangji.common.api.Result;
 import jakarta.validation.ConstraintViolationException;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
@@ -47,6 +48,13 @@ public class GlobalExceptionHandler {
     public ResponseEntity<Result<Void>> handleDuplicate(DuplicateKeyException ex) {
         log.warn("duplicate key: {}", ex.getMostSpecificCause().getMessage());
         return ResponseEntity.ok(Result.fail(ErrorCodes.CONFLICT, "操作冲突，请稍后重试"));
+    }
+
+    /** 字段超长、枚举越界等数据库约束问题统一按参数错误返回，不暴露 SQL 细节。 */
+    @ExceptionHandler(DataIntegrityViolationException.class)
+    public ResponseEntity<Result<Void>> handleIntegrity(DataIntegrityViolationException ex) {
+        log.warn("data integrity violation: {}", ex.getMostSpecificCause().getMessage());
+        return ResponseEntity.ok(Result.fail(ErrorCodes.BAD_REQUEST, "提交的数据不合法，请检查后重试"));
     }
 
     @ExceptionHandler(Exception.class)

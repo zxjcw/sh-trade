@@ -5,29 +5,44 @@ import com.shiguangji.common.dto.Dtos.NotificationDto;
 import com.shiguangji.common.entity.Notification;
 import com.shiguangji.common.mapper.NotificationMapper;
 import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
 
 import java.time.LocalDateTime;
 import java.util.List;
 
+@Slf4j
 @Service
 @RequiredArgsConstructor
 public class NotificationService {
 
+    private static final int MAX_CONTENT = 500;
+    private static final int MAX_RELATED_ID = 64;
+
     private final NotificationMapper notificationMapper;
 
-    /** 站内信，失败不影响主流程（调用方自行捕获）。 */
+    /**
+     * 站内信。通知只是附属信息，失败不能回滚交易/售后等主流程，
+     * 因此这里自行吞掉异常；content 按表结构截断到 500 字。
+     */
     public void send(Long receiverId, String type, String relatedType, Object relatedId,
                      String content, String link) {
-        Notification n = new Notification();
-        n.setReceiverId(receiverId);
-        n.setNotificationType(normalizeType(type));
-        n.setRelatedType(relatedType);
-        n.setRelatedId(relatedId == null ? null : String.valueOf(relatedId));
-        n.setContent(content);
-        n.setIsRead(false);
-        n.setCreatedAt(LocalDateTime.now());
-        notificationMapper.insert(n);
+        try {
+            Notification n = new Notification();
+            n.setReceiverId(receiverId);
+            n.setNotificationType(normalizeType(type));
+            n.setRelatedType(relatedType);
+            String related = relatedId == null ? null : String.valueOf(relatedId);
+            n.setRelatedId(related != null && related.length() > MAX_RELATED_ID
+                    ? related.substring(0, MAX_RELATED_ID) : related);
+            String text = content == null ? "" : content;
+            n.setContent(text.length() > MAX_CONTENT ? text.substring(0, MAX_CONTENT) : text);
+            n.setIsRead(false);
+            n.setCreatedAt(LocalDateTime.now());
+            notificationMapper.insert(n);
+        } catch (Exception ex) {
+            log.warn("站内信发送失败 receiver={} type={}: {}", receiverId, type, ex.getMessage());
+        }
     }
 
     public List<NotificationDto> list(Long userId) {

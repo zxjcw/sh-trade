@@ -64,6 +64,16 @@ public class OrderController {
         return Result.ok(orderService.aftersale(id, request));
     }
 
+    @PostMapping("/{id}/aftersale/agree")
+    public Result<OrderDto> agreeAfterSale(@PathVariable String id) {
+        return Result.ok(orderService.agreeAfterSale(id));
+    }
+
+    @PostMapping("/{id}/aftersale/reject")
+    public Result<OrderDto> rejectAfterSale(@PathVariable String id) {
+        return Result.ok(orderService.rejectAfterSale(id));
+    }
+
     @PostMapping("/{id}/delivery/meetup")
     public Result<OrderDto> meetup(@PathVariable String id,
                                    @RequestBody(required = false) OrderService.MeetupRequest request) {

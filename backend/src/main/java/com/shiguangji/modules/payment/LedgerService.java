@@ -38,6 +38,9 @@ public class LedgerService {
 
     /** 买家付款：买家钱包 → 平台托管。 */
     public void buyerPay(String orderNo, Long buyerId, BigDecimal amount) {
+        if (amount == null || amount.signum() <= 0) {
+            throw BizException.badRequest("支付金额不正确");
+        }
         AppUser buyer = userMapper.lockById(buyerId);
         if (buyer == null) {
             throw BizException.notFound("买家不存在");
@@ -52,38 +55,55 @@ public class LedgerService {
         write(orderNo, "platform", PLATFORM_LEDGER_ID, "payment", amount, escrow(), "托管收款");
     }
 
-    /** 确认收货：平台托管 → 卖家钱包。 */
+    /** 确认收货：平台托管 → 卖家钱包。金额为 0（置换单）时不动账。 */
     public void sellerPayout(String orderNo, Long sellerId, BigDecimal amount) {
-        if (platformMapper.outflow(amount) == 0) {
-            throw BizException.conflict("托管账户余额不足，无法放款");
+        if (amount == null || amount.signum() <= 0) {
+            return;
         }
-        userMapper.addBalance(sellerId, amount);
-        AppUser seller = userMapper.selectById(sellerId);
-        write(orderNo, "platform", PLATFORM_LEDGER_ID, "payout", amount, escrow(), "托管放款");
-        write(orderNo, "user", sellerId, "payout", amount, seller.getBalance(), "交易完成，货款到账");
-    }
-
-    /** 退款：平台托管 → 买家钱包。 */
-    public void refundToBuyer(String orderNo, Long buyerId, BigDecimal amount) {
-        if (platformMapper.outflow(amount) == 0) {
-            throw BizException.conflict("托管账户余额不足，无法退款");
-        }
-        userMapper.addBalance(buyerId, amount);
-        AppUser buyer = userMapper.selectById(buyerId);
-        write(orderNo, "platform", PLATFORM_LEDGER_ID, "refund", amount, escrow(), "托管退款");
-        write(orderNo, "user", buyerId, "refund", amount, buyer.getBalance(), "订单退款到账");
-    }
-
-    /** 仲裁扣回：卖家钱包 → 平台托管（再退给买家时走 refundToBuyer）。 */
-    public void chargebackSeller(String orderNo, Long sellerId, BigDecimal amount) {
+        // 与 buyerPay 保持同一加锁顺序：用户 → 平台账户，避免 ABBA 死锁
         AppUser seller = userMapper.lockById(sellerId);
         if (seller == null) {
             throw BizException.notFound("卖家不存在");
         }
-        if (seller.getBalance().compareTo(amount) < 0) {
-            throw BizException.badRequest("卖家余额不足，无法扣回");
+        if (platformMapper.outflow(amount) == 0) {
+            throw BizException.conflict("托管账户余额不足，无法放款");
         }
-        userMapper.deductBalance(sellerId, amount);
+        userMapper.addBalance(sellerId, amount);
+        write(orderNo, "platform", PLATFORM_LEDGER_ID, "payout", amount, escrow(), "托管放款");
+        write(orderNo, "user", sellerId, "payout", amount, seller.getBalance().add(amount), "交易完成，货款到账");
+    }
+
+    /** 退款：平台托管 → 买家钱包。金额为 0 时不动账。 */
+    public void refundToBuyer(String orderNo, Long buyerId, BigDecimal amount) {
+        if (amount == null || amount.signum() <= 0) {
+            return;
+        }
+        AppUser buyer = userMapper.lockById(buyerId);
+        if (buyer == null) {
+            throw BizException.notFound("买家不存在");
+        }
+        if (platformMapper.outflow(amount) == 0) {
+            throw BizException.conflict("托管账户余额不足，无法退款");
+        }
+        userMapper.addBalance(buyerId, amount);
+        write(orderNo, "platform", PLATFORM_LEDGER_ID, "refund", amount, escrow(), "托管退款");
+        write(orderNo, "user", buyerId, "refund", amount, buyer.getBalance().add(amount), "订单退款到账");
+    }
+
+    /**
+     * 售后/仲裁扣回：卖家钱包 → 平台托管（再退给买家时走 refundToBuyer）。
+     * 业务规则允许用户余额为负（见 app_user.balance 注释与业务流程文档），
+     * 因此这里不做余额充足校验，保证已完成订单的退款一定能执行。
+     */
+    public void chargebackSeller(String orderNo, Long sellerId, BigDecimal amount) {
+        if (amount == null || amount.signum() <= 0) {
+            return;
+        }
+        AppUser seller = userMapper.lockById(sellerId);
+        if (seller == null) {
+            throw BizException.notFound("卖家不存在");
+        }
+        userMapper.addBalance(sellerId, amount.negate());
         BigDecimal after = seller.getBalance().subtract(amount);
         write(orderNo, "user", sellerId, "chargeback", amount, after, "仲裁扣回");
         platformMapper.inflow(amount);

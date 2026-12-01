@@ -36,6 +36,12 @@ public class VerificationService {
             throw BizException.badRequest("请填写学号");
         }
         String no = studentNo.trim();
+        if (no.length() > 20) {
+            throw BizException.badRequest("学号格式不正确");
+        }
+        if (name != null && name.trim().length() > 32) {
+            throw BizException.badRequest("姓名格式不正确");
+        }
         StudentRoster roster = rosterMapper.selectById(no);
         if (roster == null) {
             record(user.getUserId(), no, name, college, major, grade, "rejected", "学籍库中未找到该学号");
@@ -63,7 +69,7 @@ public class VerificationService {
         user.setUpdatedAt(LocalDateTime.now());
         userMapper.updateById(user);
 
-        notificationService.send(user.getUserId(), "system", "user", user.getUserId(),
+        notificationService.send(user.getUserId(), "verification", "user", user.getUserId(),
                 "学生认证已通过，现在可以发布物品和发起交易了。", null);
         return userService.toDto(user);
     }

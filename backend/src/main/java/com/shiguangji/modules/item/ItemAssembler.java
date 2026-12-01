@@ -18,16 +18,25 @@ import com.shiguangji.common.mapper.ItemImageMapper;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Component;
 
+import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
+import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.stream.Collectors;
 
 /**
  * 物品聚合：分类名、卖家、图片、履历、收藏状态。
+ * 列表场景走 toDtoList，分类/卖家/图片/履历/收藏各一次批量查询，避免 N+1。
  */
 @Component
 @RequiredArgsConstructor
 public class ItemAssembler {
+
+    /** 分类名缓存 60 秒过期，管理员改名后最迟 1 分钟生效。 */
+    private static final long CATEGORY_CACHE_TTL_MS = 60_000L;
 
     private final CategoryMapper categoryMapper;
     private final AppUserMapper userMapper;
@@ -35,47 +44,86 @@ public class ItemAssembler {
     private final ItemHistoryMapper historyMapper;
     private final FavoriteMapper favoriteMapper;
 
-    private final Map<Long, String> categoryCache = new ConcurrentHashMap<>();
+    private final Map<Long, CachedName> categoryCache = new ConcurrentHashMap<>();
+
+    private record CachedName(String name, long expiresAt) {
+    }
 
     public ItemDto toDto(Item item, Long viewerId) {
-        Category category = item.getCategoryId() == null ? null : categoryMapper.selectById(item.getCategoryId());
-        AppUser holder = item.getCurrentHolderId() == null ? null : user(item.getCurrentHolderId());
-        List<ItemImageDto> images = images(item.getItemId());
-        List<HistoryEventDto> history = history(item.getItemId());
-        boolean favorited = viewerId != null && favoriteMapper.selectCount(new LambdaQueryWrapper<Favorite>()
-                .eq(Favorite::getUserId, viewerId).eq(Favorite::getItemId, item.getItemId())) > 0;
-        Integer coverSeed = images.stream()
-                .filter(img -> Boolean.TRUE.equals(img.isCover()) && img.seed() != null)
-                .map(ItemImageDto::seed).findFirst().orElse(null);
-        return new ItemDto(item.getItemId(), item.getTitle(), item.getCategoryId(),
-                category == null ? null : category.getName(), item.getPrice(), item.getOriginalPrice(),
-                item.getPurchasePrice(), item.getConditionCode(), item.getDescription(), item.getStatus(),
-                item.getSource(), item.getNotesTag(), item.getCurrentHolderId(),
-                holder == null ? null : holder.getNickname(), holder == null ? null : holder.getCreditScore(),
-                coverSeed, images, history, item.getCreatedAt(), item.getUpdatedAt(), item.getRejectReason(),
-                favorited);
+        return toDtoList(List.of(item), viewerId).get(0);
     }
 
-    public List<ItemImageDto> images(Long itemId) {
-        return imageMapper.selectList(new LambdaQueryWrapper<ItemImage>()
-                        .eq(ItemImage::getItemId, itemId)
-                        .eq(ItemImage::getStatus, "active")
-                        .orderByDesc(ItemImage::getIsCover)
-                        .orderByAsc(ItemImage::getSortOrder)
-                        .orderByAsc(ItemImage::getImageId))
-                .stream().map(this::imageDto).toList();
-    }
+    /** 批量装配：5 次查询产出整页 DTO。 */
+    public List<ItemDto> toDtoList(List<Item> items, Long viewerId) {
+        if (items == null || items.isEmpty()) {
+            return List.of();
+        }
+        List<Long> itemIds = items.stream().map(Item::getItemId).toList();
+        List<Long> categoryIds = items.stream().map(Item::getCategoryId)
+                .filter(Objects::nonNull).distinct().toList();
+        List<Long> holderIds = items.stream().map(Item::getCurrentHolderId)
+                .filter(Objects::nonNull).distinct().toList();
 
-    public List<HistoryEventDto> history(Long itemId) {
-        return historyMapper.selectList(new LambdaQueryWrapper<ItemHistory>()
-                        .eq(ItemHistory::getItemId, itemId)
-                        .orderByAsc(ItemHistory::getEventTime)
-                        .orderByAsc(ItemHistory::getHistoryId))
-                .stream()
-                .map(h -> new HistoryEventDto(h.getHistoryId(), h.getEventType(), h.getEventTime(),
-                        h.getDescription(), h.getOrderNo(),
-                        h.getRelatedUserId() == null ? null : nickname(h.getRelatedUserId())))
-                .toList();
+        Map<Long, Category> categories = categoryIds.isEmpty() ? Map.of()
+                : categoryMapper.selectBatchIds(categoryIds).stream()
+                        .collect(Collectors.toMap(Category::getCategoryId, category -> category));
+        Map<Long, AppUser> holders = holderIds.isEmpty() ? Map.of()
+                : userMapper.selectBatchIds(holderIds).stream()
+                        .collect(Collectors.toMap(AppUser::getUserId, user -> user));
+
+        Map<Long, List<ItemImage>> imagesByItem = imageMapper.selectList(
+                        new LambdaQueryWrapper<ItemImage>()
+                                .in(ItemImage::getItemId, itemIds)
+                                .eq(ItemImage::getStatus, "active")
+                                .orderByDesc(ItemImage::getIsCover)
+                                .orderByAsc(ItemImage::getSortOrder)
+                                .orderByAsc(ItemImage::getImageId))
+                .stream().collect(Collectors.groupingBy(ItemImage::getItemId));
+
+        List<ItemHistory> historyRows = historyMapper.selectList(new LambdaQueryWrapper<ItemHistory>()
+                .in(ItemHistory::getItemId, itemIds)
+                .orderByAsc(ItemHistory::getEventTime)
+                .orderByAsc(ItemHistory::getHistoryId));
+        Map<Long, List<ItemHistory>> historyByItem = historyRows.stream()
+                .collect(Collectors.groupingBy(ItemHistory::getItemId));
+        Map<Long, String> historyUserNames = new HashMap<>();
+        List<Long> historyUserIds = historyRows.stream().map(ItemHistory::getRelatedUserId)
+                .filter(Objects::nonNull).distinct().toList();
+        if (!historyUserIds.isEmpty()) {
+            userMapper.selectBatchIds(historyUserIds)
+                    .forEach(user -> historyUserNames.put(user.getUserId(), user.getNickname()));
+        }
+
+        Set<Long> favoriteItemIds = viewerId == null ? Set.of()
+                : favoriteMapper.selectList(new LambdaQueryWrapper<Favorite>()
+                        .eq(Favorite::getUserId, viewerId)
+                        .in(Favorite::getItemId, itemIds))
+                .stream().map(Favorite::getItemId).collect(Collectors.toSet());
+
+        List<ItemDto> result = new ArrayList<>(items.size());
+        for (Item item : items) {
+            Category category = categories.get(item.getCategoryId());
+            AppUser holder = holders.get(item.getCurrentHolderId());
+            List<ItemImageDto> images = imagesByItem.getOrDefault(item.getItemId(), List.of())
+                    .stream().map(this::imageDto).toList();
+            Integer coverSeed = images.stream()
+                    .filter(img -> Boolean.TRUE.equals(img.isCover()) && img.seed() != null)
+                    .map(ItemImageDto::seed).findFirst().orElse(null);
+            List<HistoryEventDto> history = historyByItem.getOrDefault(item.getItemId(), List.of())
+                    .stream()
+                    .map(h -> new HistoryEventDto(h.getHistoryId(), h.getEventType(), h.getEventTime(),
+                            h.getDescription(), h.getOrderNo(),
+                            h.getRelatedUserId() == null ? null : historyUserNames.get(h.getRelatedUserId())))
+                    .toList();
+            result.add(new ItemDto(item.getItemId(), item.getTitle(), item.getCategoryId(),
+                    category == null ? null : category.getName(), item.getPrice(), item.getOriginalPrice(),
+                    item.getPurchasePrice(), item.getConditionCode(), item.getDescription(), item.getStatus(),
+                    item.getSource(), item.getNotesTag(), item.getCurrentHolderId(),
+                    holder == null ? null : holder.getNickname(), holder == null ? null : holder.getCreditScore(),
+                    coverSeed, images, history, item.getCreatedAt(), item.getUpdatedAt(),
+                    item.getRejectReason(), favoriteItemIds.contains(item.getItemId())));
+        }
+        return result;
     }
 
     public ItemImageDto imageDto(ItemImage image) {
@@ -95,11 +143,6 @@ public class ItemAssembler {
                 image.getStatus(), url);
     }
 
-    private String nickname(Long userId) {
-        AppUser user = user(userId);
-        return user == null ? null : user.getNickname();
-    }
-
     public AppUser user(Long userId) {
         return userMapper.selectById(userId);
     }
@@ -108,9 +151,14 @@ public class ItemAssembler {
         if (categoryId == null) {
             return null;
         }
-        return categoryCache.computeIfAbsent(categoryId, id -> {
-            Category c = categoryMapper.selectById(id);
-            return c == null ? null : c.getName();
-        });
+        long now = System.currentTimeMillis();
+        CachedName cached = categoryCache.get(categoryId);
+        if (cached != null && cached.expiresAt() > now) {
+            return cached.name();
+        }
+        Category category = categoryMapper.selectById(categoryId);
+        String name = category == null ? null : category.getName();
+        categoryCache.put(categoryId, new CachedName(name, now + CATEGORY_CACHE_TTL_MS));
+        return name;
     }
 }

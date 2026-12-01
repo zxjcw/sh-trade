@@ -3,6 +3,7 @@ package com.shiguangji.modules.item;
 import com.shiguangji.common.api.ErrorCodes;
 
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
+import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
 import com.shiguangji.common.dto.Dtos.FavoriteResult;
 import com.shiguangji.common.dto.Dtos.ItemDto;
 import com.shiguangji.common.entity.AppUser;
@@ -91,8 +92,7 @@ public class ItemService {
             default -> wrapper.orderByDesc(Item::getListedAt).orderByDesc(Item::getItemId);
         }
         wrapper.last("LIMIT " + Math.min(Math.max(limit == null ? 60 : limit, 1), 200));
-        return itemMapper.selectList(wrapper).stream()
-                .map(item -> assembler.toDto(item, viewerId)).toList();
+        return assembler.toDtoList(itemMapper.selectList(wrapper), viewerId);
     }
 
     public ItemDto detail(Long itemId, Long viewerId) {
@@ -123,11 +123,21 @@ public class ItemService {
     public ItemDto create(ItemRequest request) {
         AppUser me = userService.current();
         userService.requireVerified(me);
+        requireNonNegativeBalance(me);
         if (request.title() == null || request.title().isBlank()) {
             throw BizException.badRequest("请填写物品标题");
         }
+        if (request.title().trim().length() > 120) {
+            throw BizException.badRequest("物品标题最多 120 个字符");
+        }
         if (request.price() == null || request.price().compareTo(BigDecimal.ZERO) <= 0) {
             throw BizException.badRequest("请填写正确的物品价格");
+        }
+        if (request.originalPrice() != null && request.originalPrice().compareTo(BigDecimal.ZERO) < 0) {
+            throw BizException.badRequest("原价不能为负数");
+        }
+        if (request.purchasePrice() != null && request.purchasePrice().compareTo(BigDecimal.ZERO) < 0) {
+            throw BizException.badRequest("入手价不能为负数");
         }
         if (request.categoryId() == null) {
             throw BizException.badRequest("请选择物品分类");
@@ -146,8 +156,7 @@ public class ItemService {
         item.setPurchasePrice(request.purchasePrice());
         item.setConditionCode(normalizeCondition(request.condition()));
         item.setDescription(request.description());
-        item.setNotesTag(request.notesTag() == null || request.notesTag().isBlank()
-                ? "no_notes" : request.notesTag());
+        item.setNotesTag(normalizeNotes(request.notesTag()));
         item.setSource("platform".equals(request.source()) ? "platform" : "offline");
         item.setStatus("pending");
         item.setCreatedAt(LocalDateTime.now());
@@ -165,15 +174,32 @@ public class ItemService {
 
     private static final java.util.Set<String> CONDITIONS =
             java.util.Set.of("new", "like_new", "good", "fair", "poor");
+    private static final java.util.Set<String> NOTES =
+            java.util.Set.of("with_notes", "with_answers", "no_notes");
 
     static String normalizeCondition(String condition) {
         return condition != null && CONDITIONS.contains(condition) ? condition : "good";
     }
 
+    static String normalizeNotes(String notesTag) {
+        return notesTag != null && NOTES.contains(notesTag) ? notesTag : "no_notes";
+    }
+
+    /** 售后扣回允许把余额扣成负数，但余额为负时限制继续发布新物品。 */
+    private static void requireNonNegativeBalance(AppUser user) {
+        if (user.getBalance() != null && user.getBalance().signum() < 0) {
+            throw BizException.badRequest("余额为负，请先补足后再发布");
+        }
+    }
+
+    /**
+     * F10 物品接力：复用原物品编号（履历终身不变），只更新信息并重新进入待审核。
+     */
     @Transactional
     public ItemDto relist(Long itemId, RelistRequest request) {
         AppUser me = userService.current();
         userService.requireVerified(me);
+        requireNonNegativeBalance(me);
         Item origin = itemMapper.selectById(itemId);
         if (origin == null) {
             throw BizException.notFound("物品不存在");
@@ -184,39 +210,51 @@ public class ItemService {
         if (!Objects.equals(origin.getCurrentHolderId(), me.getUserId())) {
             throw BizException.forbidden("只能上架自己持有的物品");
         }
-        Item item = new Item();
-        item.setTitle(origin.getTitle());
-        item.setCategoryId(origin.getCategoryId());
-        item.setCurrentHolderId(me.getUserId());
-        item.setPrice(request != null && request.price() != null ? request.price() : origin.getPrice());
-        item.setOriginalPrice(origin.getOriginalPrice());
-        item.setPurchasePrice(request != null && request.purchasePrice() != null
-                ? request.purchasePrice() : origin.getPurchasePrice());
-        item.setConditionCode(request != null && request.condition() != null
-                ? normalizeCondition(request.condition()) : origin.getConditionCode());
-        item.setDescription(request != null && request.description() != null
-                ? request.description() : origin.getDescription());
-        item.setNotesTag(request != null && request.notesTag() != null ? request.notesTag() : origin.getNotesTag());
-        item.setSource("platform");
-        item.setStatus("pending");
-        item.setCreatedAt(LocalDateTime.now());
-        item.setUpdatedAt(LocalDateTime.now());
-        itemMapper.insert(item);
+        BigDecimal price = request != null && request.price() != null ? request.price() : origin.getPrice();
+        if (price == null || price.compareTo(BigDecimal.ZERO) <= 0) {
+            throw BizException.badRequest("请填写正确的物品价格");
+        }
+        BigDecimal purchasePrice = request != null && request.purchasePrice() != null
+                ? request.purchasePrice() : origin.getPurchasePrice();
+        if (purchasePrice != null && purchasePrice.compareTo(BigDecimal.ZERO) < 0) {
+            throw BizException.badRequest("入手价不能为负数");
+        }
+        String condition = request != null && request.condition() != null
+                ? normalizeCondition(request.condition()) : origin.getConditionCode();
+        String description = request != null && request.description() != null
+                ? request.description() : origin.getDescription();
+        String notesTag = request != null && request.notesTag() != null
+                ? normalizeNotes(request.notesTag()) : origin.getNotesTag();
+        itemMapper.update(null, new LambdaUpdateWrapper<Item>()
+                .eq(Item::getItemId, itemId)
+                .set(Item::getPrice, price)
+                .set(Item::getPurchasePrice, purchasePrice)
+                .set(Item::getConditionCode, condition)
+                .set(Item::getDescription, description)
+                .set(Item::getNotesTag, notesTag)
+                .set(Item::getSource, "platform")
+                .set(Item::getStatus, "pending")
+                .set(Item::getRejectReason, null)
+                .set(Item::getUpdatedAt, LocalDateTime.now()));
+
+        // 旧图片先置历史再复制新图，避免 uk_item_image_active_cover 唯一键冲突
         List<ItemImage> oldImages = imageMapper.selectList(new LambdaQueryWrapper<ItemImage>()
                 .eq(ItemImage::getItemId, itemId)
                 .eq(ItemImage::getStatus, "active"));
         for (ItemImage old : oldImages) {
+            old.setStatus("history");
+            imageMapper.updateById(old);
+        }
+        for (ItemImage old : oldImages) {
             ItemImage copy = new ItemImage();
-            copy.setItemId(item.getItemId());
+            copy.setItemId(itemId);
             copy.setPath(old.getPath());
             copy.setSortOrder(old.getSortOrder());
             copy.setIsCover(old.getIsCover());
             copy.setStatus("active");
             imageMapper.insert(copy);
-            old.setStatus("history");
-            imageMapper.updateById(old);
         }
-        return assembler.toDto(item, me.getUserId());
+        return assembler.toDto(itemMapper.selectById(itemId), me.getUserId());
     }
 
     @Transactional
@@ -243,14 +281,11 @@ public class ItemService {
         List<Favorite> favorites = favoriteMapper.selectList(new LambdaQueryWrapper<Favorite>()
                 .eq(Favorite::getUserId, viewerId)
                 .orderByDesc(Favorite::getFavoriteId));
-        List<ItemDto> result = new ArrayList<>();
-        for (Favorite favorite : favorites) {
-            Item item = itemMapper.selectById(favorite.getItemId());
-            if (item != null) {
-                result.add(assembler.toDto(item, viewerId));
-            }
-        }
-        return result;
+        List<Item> items = favorites.stream()
+                .map(favorite -> itemMapper.selectById(favorite.getItemId()))
+                .filter(Objects::nonNull)
+                .toList();
+        return assembler.toDtoList(items, viewerId);
     }
 
     private void saveImages(Long itemId, List<String> images) {

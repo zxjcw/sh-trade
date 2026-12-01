@@ -72,7 +72,7 @@ public class TradeScheduler {
                 .lt(TradeOrder::getConfirmDeadline, now));
         for (TradeOrder order : orders) {
             try {
-                orderService.complete(order);
+                orderService.completeBySystem(order.getOrderNo());
             } catch (Exception ex) {
                 log.warn("自动确认收货失败 {}: {}", order.getOrderNo(), ex.getMessage());
             }
@@ -83,6 +83,8 @@ public class TradeScheduler {
         LocalDateTime deadline = now.minus(properties.timeout().reviewWindow());
         List<TradeOrder> orders = orderMapper.selectList(new LambdaQueryWrapper<TradeOrder>()
                 .eq(TradeOrder::getTradeStatus, "completed")
+                // 已退款的订单评价已作废，不再补系统评价
+                .ne(TradeOrder::getAfterSaleStatus, "refunded")
                 .lt(TradeOrder::getCompletedAt, deadline));
         for (TradeOrder order : orders) {
             try {
@@ -95,10 +97,11 @@ public class TradeScheduler {
     }
 
     private void writeSystemReview(TradeOrder order, Long reviewerId, Long targetId, LocalDateTime now) {
+        // 不区分状态：作废的评价仍占用 (order_no, reviewer_id) 唯一键，
+        // 这里若只看有效评价，会每轮都尝试插入并撞唯一键刷日志。
         Long exists = reviewMapper.selectCount(new LambdaQueryWrapper<Review>()
                 .eq(Review::getOrderNo, order.getOrderNo())
-                .eq(Review::getReviewerId, reviewerId)
-                .ne(Review::getStatus, "void"));
+                .eq(Review::getReviewerId, reviewerId));
         if (exists != null && exists > 0) {
             return;
         }

@@ -23,6 +23,7 @@ public class TradeOrder {
     private Long pickupPointId;
     private String tradeStatus;
     private String afterSaleStatus;
+    private String afterSaleReason;
     private Long sourceBountyId;
     private Long planId;
     private LocalDateTime payDeadline;

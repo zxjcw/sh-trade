@@ -29,7 +29,10 @@ public class UserService {
     }
 
     public AppUser current() {
-        return get(CurrentUser.id());
+        AppUser user = get(CurrentUser.id());
+        // JWT 里不带封禁状态，封禁后到 token 过期前仍可能持有旧 token
+        requireNotBanned(user);
+        return user;
     }
 
     public AppUser requireVerified(AppUser user) {

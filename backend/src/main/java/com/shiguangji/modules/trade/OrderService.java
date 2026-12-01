@@ -5,6 +5,7 @@ import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
 import com.shiguangji.common.config.AppProperties;
 import com.shiguangji.common.dto.Dtos.OrderDto;
 import com.shiguangji.common.entity.AppUser;
+import com.shiguangji.common.entity.Arbitration;
 import com.shiguangji.common.entity.Bounty;
 import com.shiguangji.common.entity.CreditRecord;
 import com.shiguangji.common.entity.DeliveryRecord;
@@ -15,6 +16,7 @@ import com.shiguangji.common.entity.Review;
 import com.shiguangji.common.entity.TradeOrder;
 import com.shiguangji.common.exception.BizException;
 import com.shiguangji.common.mapper.AppUserMapper;
+import com.shiguangji.common.mapper.ArbitrationMapper;
 import com.shiguangji.common.mapper.BountyMapper;
 import com.shiguangji.common.mapper.CreditRecordMapper;
 import com.shiguangji.common.mapper.DeliveryRecordMapper;
@@ -23,6 +25,7 @@ import com.shiguangji.common.mapper.ItemMapper;
 import com.shiguangji.common.mapper.PickupPointMapper;
 import com.shiguangji.common.mapper.ReviewMapper;
 import com.shiguangji.common.mapper.TradeOrderMapper;
+import com.shiguangji.modules.exchange.ExchangeService;
 import com.shiguangji.modules.notification.NotificationService;
 import com.shiguangji.modules.payment.LedgerService;
 import com.shiguangji.modules.user.UserService;
@@ -53,6 +56,8 @@ public class OrderService {
     private final PickupPointMapper pickupPointMapper;
     private final BountyMapper bountyMapper;
     private final AppUserMapper userMapper;
+    private final ArbitrationMapper arbitrationMapper;
+    private final ExchangeService exchangeService;
     private final OrderAssembler assembler;
     private final LedgerService ledgerService;
     private final NotificationService notificationService;
@@ -113,6 +118,13 @@ public class OrderService {
         if (locked == 0) {
             throw BizException.conflict("该物品已被下单或已下架");
         }
+        if (request.bountyId() != null) {
+            Bounty bounty = bountyMapper.selectById(request.bountyId());
+            if (bounty == null || !Objects.equals(bounty.getBuyerId(), me.getUserId())
+                    || !"open".equals(bounty.getStatus())) {
+                throw BizException.badRequest("求购单不存在或不可用");
+            }
+        }
         LocalDateTime now = LocalDateTime.now();
         TradeOrder order = new TradeOrder();
         order.setOrderNo(nextOrderNo(now.toLocalDate()));
@@ -139,7 +151,7 @@ public class OrderService {
     @Transactional
     public OrderDto pay(String orderNo) {
         AppUser me = userService.current();
-        TradeOrder order = require(orderNo);
+        TradeOrder order = requireForUpdate(orderNo);
         if (!Objects.equals(order.getBuyerId(), me.getUserId())) {
             throw BizException.forbidden("只有买家可以支付");
         }
@@ -150,8 +162,8 @@ public class OrderService {
             throw BizException.badRequest("当前订单状态不可支付");
         }
         if (order.getPayDeadline() != null && LocalDateTime.now().isAfter(order.getPayDeadline())) {
-            cancelExpired(order);
-            throw BizException.badRequest("支付超时，订单已自动取消");
+            // 不在当前事务里取消：抛异常会连取消动作一起回滚。定时任务会在数秒内取消超时订单。
+            throw BizException.badRequest("支付超时，订单已被系统取消");
         }
         ledgerService.buyerPay(orderNo, me.getUserId(), order.getAmount());
         order.setPaidAt(LocalDateTime.now());
@@ -167,7 +179,7 @@ public class OrderService {
     @Transactional
     public OrderDto cancel(String orderNo) {
         AppUser me = userService.current();
-        TradeOrder order = require(orderNo);
+        TradeOrder order = requireForUpdate(orderNo);
         if (!Objects.equals(order.getBuyerId(), me.getUserId())) {
             throw BizException.forbidden("只有买家可以取消订单");
         }
@@ -181,7 +193,7 @@ public class OrderService {
     @Transactional
     public OrderDto confirm(String orderNo) {
         AppUser me = userService.current();
-        TradeOrder order = require(orderNo);
+        TradeOrder order = requireForUpdate(orderNo);
         if (!Objects.equals(order.getBuyerId(), me.getUserId())) {
             throw BizException.forbidden("只有买家可以确认收货");
         }
@@ -195,7 +207,17 @@ public class OrderService {
         return assembler.toDto(order, me.getUserId());
     }
 
-    /** 完成交易：放款、物品归属转移、履历、信用、悬赏、通知。幂等。 */
+    /** 定时任务自动确认收货：先锁单再复用 complete，避免与买家手动确认并发。 */
+    @Transactional
+    public void completeBySystem(String orderNo) {
+        TradeOrder order = orderMapper.lockByOrderNo(orderNo);
+        if (order == null || "completed".equals(order.getTradeStatus())) {
+            return;
+        }
+        complete(order);
+    }
+
+    /** 完成交易：放款、物品归属转移、履历、信用、悬赏、通知。幂等，调用方需已持有订单行锁。 */
     @Transactional
     public void complete(TradeOrder order) {
         if ("completed".equals(order.getTradeStatus())) {
@@ -203,7 +225,10 @@ public class OrderService {
         }
         String orderNo = order.getOrderNo();
         Item item = itemMapper.selectById(order.getItemId());
-        ledgerService.sellerPayout(orderNo, order.getSellerId(), order.getAmount());
+        // 置换单金额为 0，不走资金账本（payment_record 约束 amount > 0）
+        if (isCashOrder(order)) {
+            ledgerService.sellerPayout(orderNo, order.getSellerId(), order.getAmount());
+        }
 
         order.setTradeStatus("completed");
         order.setCompletedAt(LocalDateTime.now());
@@ -216,12 +241,13 @@ public class OrderService {
             item.setCurrentHolderId(order.getBuyerId());
             item.setUpdatedAt(LocalDateTime.now());
             itemMapper.updateById(item);
+            boolean exchange = "exchange".equals(order.getOrderType());
             ItemHistory history = new ItemHistory();
             history.setItemId(item.getItemId());
-            history.setEventType("deal");
+            history.setEventType(exchange ? "exchange" : "deal");
             history.setEventTime(LocalDateTime.now());
-            history.setDescription("成交：由 " + nickname(order.getSellerId()) + " 交付给 "
-                    + nickname(order.getBuyerId()));
+            history.setDescription((exchange ? "置换：" : "成交：") + "由 " + nickname(order.getSellerId())
+                    + " 交付给 " + nickname(order.getBuyerId()));
             history.setRelatedUserId(order.getBuyerId());
             history.setOrderNo(orderNo);
             historyMapper.insert(history);
@@ -239,6 +265,11 @@ public class OrderService {
         }
         notificationService.send(order.getSellerId(), "order", "order", orderNo, "交易完成，货款已到账。", orderNo);
         notificationService.send(order.getBuyerId(), "order", "order", orderNo, "交易完成，记得给卖家评价。", orderNo);
+
+        // 置换单全部完成后，把置换方案置为已完成
+        if (order.getPlanId() != null) {
+            exchangeService.onExchangeOrderCompleted(order);
+        }
     }
 
     @Transactional
@@ -257,6 +288,12 @@ public class OrderService {
         if (rating == null || rating < 1 || rating > 5) {
             throw BizException.badRequest("请给出 1~5 星评价");
         }
+        if (request.content() != null && request.content().length() > 500) {
+            throw BizException.badRequest("评价内容最多 500 字");
+        }
+        if (request.tags() != null && request.tags().size() > 10) {
+            throw BizException.badRequest("评价标签最多 10 个");
+        }
         Long exists = reviewMapper.selectCount(new LambdaQueryWrapper<Review>()
                 .eq(Review::getOrderNo, orderNo)
                 .eq(Review::getReviewerId, me.getUserId())
@@ -274,7 +311,7 @@ public class OrderService {
         review.setStatus("valid");
         review.setCreatedAt(LocalDateTime.now());
         reviewMapper.insert(review);
-        notificationService.send(review.getTargetUserId(), "system", "order", orderNo,
+        notificationService.send(review.getTargetUserId(), "order_completed", "order", orderNo,
                 "你收到一条 " + rating + " 星评价。", orderNo);
         return assembler.toDto(order, me.getUserId());
     }
@@ -282,13 +319,22 @@ public class OrderService {
     @Transactional
     public OrderDto aftersale(String orderNo, AfterSaleRequest request) {
         AppUser me = userService.current();
-        TradeOrder order = require(orderNo);
+        TradeOrder order = requireForUpdate(orderNo);
         if (!Objects.equals(order.getBuyerId(), me.getUserId())) {
             throw BizException.forbidden("只有买家可以申请售后");
         }
         String status = order.getTradeStatus();
-        if ("cancelled".equals(status) || "refunded".equals(order.getAfterSaleStatus())) {
+        if ("exchange".equals(order.getOrderType())) {
+            throw BizException.badRequest("置换订单不支持售后");
+        }
+        if ("pending_payment".equals(status) || order.getPaidAt() == null) {
+            throw BizException.badRequest("订单未支付，不能申请售后");
+        }
+        if ("cancelled".equals(status)) {
             throw BizException.badRequest("当前订单不可申请售后");
+        }
+        if (!"none".equals(order.getAfterSaleStatus())) {
+            throw BizException.badRequest("该订单已有售后处理中");
         }
         if ("completed".equals(status)) {
             LocalDateTime completedAt = order.getCompletedAt();
@@ -296,19 +342,20 @@ public class OrderService {
                 throw BizException.badRequest("已超过售后申请时限");
             }
         }
+        if (request != null && request.reason() != null && request.reason().trim().length() > 200) {
+            throw BizException.badRequest("售后原因最多 200 字");
+        }
+        if (request != null && request.evidence() != null && request.evidence().trim().length() > 200) {
+            throw BizException.badRequest("举证说明最多 200 字");
+        }
         String reason = request == null || request.reason() == null || request.reason().isBlank()
                 ? "买家申请售后" : request.reason().trim();
         if (request != null && request.evidence() != null && !request.evidence().isBlank()) {
             reason = reason + "（凭证：" + request.evidence().trim() + "）";
         }
+        order.setAfterSaleReason(reason.length() > 500 ? reason.substring(0, 500) : reason);
         if ("pending_delivery".equals(status)) {
-            ledgerService.refundToBuyer(orderNo, order.getBuyerId(), order.getAmount());
-            order.setTradeStatus("cancelled");
-            order.setAfterSaleStatus("refunded");
-            order.setCancelledAt(LocalDateTime.now());
-            order.setUpdatedAt(LocalDateTime.now());
-            orderMapper.updateById(order);
-            reopenItem(order.getItemId());
+            refundPaidOrder(order);
             notificationService.send(order.getSellerId(), "aftersale", "order", orderNo,
                     "买家在交付前申请退款，已原路退回（原因：" + reason + "）。", orderNo);
             return assembler.toDto(order, me.getUserId());
@@ -317,7 +364,8 @@ public class OrderService {
         order.setUpdatedAt(LocalDateTime.now());
         orderMapper.updateById(order);
         notificationService.send(order.getSellerId(), "aftersale", "order", orderNo,
-                "买家申请售后：" + reason + "，请在 2 分钟内处理。", orderNo);
+                "买家申请售后：" + reason + "，请在 " + readable(properties.timeout().aftersaleReply())
+                        + "内处理。", orderNo);
         return assembler.toDto(order, me.getUserId());
     }
 
@@ -351,12 +399,15 @@ public class OrderService {
     @Transactional
     public OrderDto meetup(String orderNo, MeetupRequest request) {
         AppUser me = userService.current();
-        TradeOrder order = require(orderNo);
+        TradeOrder order = requireForUpdate(orderNo);
         if (!Objects.equals(order.getSellerId(), me.getUserId())) {
             throw BizException.forbidden("只有卖家可以约定交付");
         }
         if (!"pending_delivery".equals(order.getTradeStatus())) {
             throw BizException.badRequest("当前订单状态不可约定交付");
+        }
+        if (!"meetup".equals(order.getDeliveryMethod())) {
+            throw BizException.badRequest("该订单不是面交方式");
         }
         DeliveryRecord record = deliveryOf(orderNo);
         record.setMethod("meetup");
@@ -375,13 +426,16 @@ public class OrderService {
     @Transactional
     public OrderDto verify(String orderNo) {
         AppUser me = userService.current();
-        TradeOrder order = require(orderNo);
+        TradeOrder order = requireForUpdate(orderNo);
         if (!Objects.equals(order.getBuyerId(), me.getUserId())
                 && !Objects.equals(order.getSellerId(), me.getUserId())) {
             throw BizException.forbidden("只有交易双方可以确认交付");
         }
         if (!"pending_delivery".equals(order.getTradeStatus())) {
             throw BizException.badRequest("当前订单状态不可确认交付");
+        }
+        if (!"meetup".equals(order.getDeliveryMethod())) {
+            throw BizException.badRequest("自提订单请走入库/取件流程");
         }
         DeliveryRecord record = deliveryOf(orderNo);
         record.setVerifyTime(LocalDateTime.now());
@@ -398,7 +452,7 @@ public class OrderService {
     @Transactional
     public OrderDto inbound(String orderNo) {
         AppUser me = userService.current();
-        TradeOrder order = require(orderNo);
+        TradeOrder order = requireForUpdate(orderNo);
         if (!Objects.equals(order.getSellerId(), me.getUserId())) {
             throw BizException.forbidden("只有卖家可以将物品送达自提点");
         }
@@ -426,12 +480,15 @@ public class OrderService {
     @Transactional
     public OrderDto outbound(String orderNo) {
         AppUser me = userService.current();
-        TradeOrder order = require(orderNo);
+        TradeOrder order = requireForUpdate(orderNo);
         if (!Objects.equals(order.getBuyerId(), me.getUserId())) {
             throw BizException.forbidden("只有买家可以确认取件");
         }
         if (!"pending_delivery".equals(order.getTradeStatus())) {
             throw BizException.badRequest("当前订单状态不可确认取件");
+        }
+        if (!"pickup".equals(order.getDeliveryMethod())) {
+            throw BizException.badRequest("该订单不是自提方式");
         }
         DeliveryRecord record = deliveryOf(orderNo);
         if (record.getDeliveryId() == null || record.getInboundTime() == null) {
@@ -462,27 +519,100 @@ public class OrderService {
         return Math.max(1, duration.toSeconds()) + " 秒";
     }
 
+    /** 取消待支付订单并解锁物品。定时任务与买家手动取消都走这里，先锁单再校验状态。 */
+    @Transactional
     public void cancelExpired(TradeOrder order) {
-        order.setTradeStatus("cancelled");
-        order.setCancelledAt(LocalDateTime.now());
-        order.setUpdatedAt(LocalDateTime.now());
-        orderMapper.updateById(order);
-        reopenItem(order.getItemId());
+        TradeOrder current = orderMapper.lockByOrderNo(order.getOrderNo());
+        if (current == null || !"pending_payment".equals(current.getTradeStatus())) {
+            return;
+        }
+        current.setTradeStatus("cancelled");
+        current.setCancelledAt(LocalDateTime.now());
+        current.setUpdatedAt(LocalDateTime.now());
+        orderMapper.updateById(current);
+        reopenItem(current.getItemId());
     }
 
     /** 定时任务：卖家超时未处理售后，自动退款给买家。 */
     @Transactional
     public void autoRefundAfterSale(TradeOrder order) {
+        TradeOrder current = orderMapper.lockByOrderNo(order.getOrderNo());
+        if (current == null || !"refunding".equals(current.getAfterSaleStatus())) {
+            return;
+        }
+        refundPaidOrder(current);
+        String orderNo = current.getOrderNo();
+        notificationService.send(current.getBuyerId(), "aftersale", "order", orderNo,
+                "卖家超时未处理售后，已自动退款到你的钱包。", orderNo);
+        notificationService.send(current.getSellerId(), "aftersale", "order", orderNo,
+                "你超时未处理售后，系统已自动退款给买家。", orderNo);
+    }
+
+    /** 卖家同意售后：立即退款并回滚物品。 */
+    @Transactional
+    public OrderDto agreeAfterSale(String orderNo) {
+        AppUser me = userService.current();
+        TradeOrder order = requireForUpdate(orderNo);
+        if (!Objects.equals(order.getSellerId(), me.getUserId())) {
+            throw BizException.forbidden("只有卖家可以处理售后");
+        }
+        if (!"refunding".equals(order.getAfterSaleStatus())) {
+            throw BizException.badRequest("当前没有待处理的售后申请");
+        }
+        refundPaidOrder(order);
+        notificationService.send(order.getBuyerId(), "aftersale", "order", orderNo,
+                "卖家已同意售后，款项已退回你的钱包。", orderNo);
+        return assembler.toDto(orderMapper.selectById(orderNo), me.getUserId());
+    }
+
+    /** 卖家拒绝售后：转运营仲裁，并把售后原因带入仲裁举证。 */
+    @Transactional
+    public OrderDto rejectAfterSale(String orderNo) {
+        AppUser me = userService.current();
+        TradeOrder order = requireForUpdate(orderNo);
+        if (!Objects.equals(order.getSellerId(), me.getUserId())) {
+            throw BizException.forbidden("只有卖家可以处理售后");
+        }
+        if (!"refunding".equals(order.getAfterSaleStatus())) {
+            throw BizException.badRequest("当前没有待处理的售后申请");
+        }
+        order.setAfterSaleStatus("arbitrating");
+        order.setUpdatedAt(LocalDateTime.now());
+        orderMapper.updateById(order);
+
+        Arbitration arbitration = new Arbitration();
+        arbitration.setApplicantId(order.getBuyerId());
+        arbitration.setObjectType("order");
+        arbitration.setObjectId(orderNo);
+        arbitration.setArbitrationType("售后纠纷");
+        arbitration.setEvidence(order.getAfterSaleReason());
+        arbitration.setStatus("pending");
+        arbitration.setCreatedAt(LocalDateTime.now());
+        arbitrationMapper.insert(arbitration);
+
+        notificationService.send(order.getBuyerId(), "arbitration_accepted", "order", orderNo,
+                "卖家拒绝了售后申请，订单已转运营仲裁，请等待处理。", orderNo);
+        notificationService.send(order.getSellerId(), "arbitration_accepted", "order", orderNo,
+                "你已拒绝售后申请，订单已转运营仲裁。", orderNo);
+        return assembler.toDto(orderMapper.selectById(orderNo), me.getUserId());
+    }
+
+    /**
+     * 售后退款：已支付订单原路退回；已完成的订单先从卖家余额扣回。
+     * 未完成订单取消并解锁物品；已完成订单把物品退回卖家名下并写退货履历。
+     */
+    private void refundPaidOrder(TradeOrder order) {
         String orderNo = order.getOrderNo();
         boolean paidOut = "completed".equals(order.getTradeStatus());
-        if (paidOut) {
-            try {
-                ledgerService.chargebackSeller(orderNo, order.getSellerId(), order.getAmount());
-            } catch (BizException ignored) {
-                // 卖家余额不足时不扣回，差额由平台承担
+        boolean paid = order.getPaidAt() != null;
+        BigDecimal amount = order.getAmount();
+        if (paid && isCashOrder(order)) {
+            if (paidOut) {
+                // 已完成订单：先从卖家钱包扣回（允许扣成负数），再原路退给买家
+                ledgerService.chargebackSeller(orderNo, order.getSellerId(), amount);
             }
+            ledgerService.refundToBuyer(orderNo, order.getBuyerId(), amount);
         }
-        ledgerService.refundToBuyer(orderNo, order.getBuyerId(), order.getAmount());
         order.setAfterSaleStatus("refunded");
         order.setUpdatedAt(LocalDateTime.now());
         if (!paidOut) {
@@ -490,19 +620,85 @@ public class OrderService {
             order.setCancelledAt(LocalDateTime.now());
         }
         orderMapper.updateById(order);
+
+        if (paidOut) {
+            // F8：已完成订单售后成立，作废评价并回滚信用
+            voidReviews(orderNo);
+            rollbackCredit(orderNo, order.getBuyerId());
+            rollbackCredit(orderNo, order.getSellerId());
+        }
+
         Item item = itemMapper.selectById(order.getItemId());
-        if (item != null && !"exchange".equals(order.getOrderType())) {
-            if (paidOut) {
-                item.setCurrentHolderId(order.getSellerId());
-            }
+        if (item == null || "exchange".equals(order.getOrderType())) {
+            return;
+        }
+        if (paidOut && "completed".equals(item.getStatus())) {
+            // 物品仍在买家手里才回退；已再次上架/售出的不动归属
+            item.setCurrentHolderId(order.getSellerId());
+            writeReturnHistory(order, item);
+            item.setStatus("on_sale");
+            item.setUpdatedAt(LocalDateTime.now());
+            itemMapper.updateById(item);
+        } else if (!paidOut && "locked".equals(item.getStatus())) {
             item.setStatus("on_sale");
             item.setUpdatedAt(LocalDateTime.now());
             itemMapper.updateById(item);
         }
-        notificationService.send(order.getBuyerId(), "aftersale", "order", orderNo,
-                "卖家超时未处理售后，已自动退款到你的钱包。", orderNo);
-        notificationService.send(order.getSellerId(), "aftersale", "order", orderNo,
-                "你超时未处理售后，系统已自动退款给买家。", orderNo);
+    }
+
+    private void voidReviews(String orderNo) {
+        List<Review> reviews = reviewMapper.selectList(new LambdaQueryWrapper<Review>()
+                .eq(Review::getOrderNo, orderNo)
+                .ne(Review::getStatus, "void"));
+        for (Review review : reviews) {
+            review.setStatus("void");
+            reviewMapper.updateById(review);
+        }
+    }
+
+    /** 售后成立后回滚完成交易加的信用分，幂等。 */
+    private void rollbackCredit(String orderNo, Long userId) {
+        Long rolledBack = creditRecordMapper.selectCount(new LambdaQueryWrapper<CreditRecord>()
+                .eq(CreditRecord::getUserId, userId)
+                .eq(CreditRecord::getOrderNo, orderNo)
+                .in(CreditRecord::getReason, "aftersale_rollback", "arbitration_rollback"));
+        if (rolledBack != null && rolledBack > 0) {
+            return;
+        }
+        Long completed = creditRecordMapper.selectCount(new LambdaQueryWrapper<CreditRecord>()
+                .eq(CreditRecord::getUserId, userId)
+                .eq(CreditRecord::getOrderNo, orderNo)
+                .eq(CreditRecord::getReason, "order_complete"));
+        if (completed == null || completed == 0) {
+            return;
+        }
+        userMapper.addCredit(userId, -2);
+        CreditRecord record = new CreditRecord();
+        record.setUserId(userId);
+        record.setChangeValue(-2);
+        record.setReason("aftersale_rollback");
+        record.setOrderNo(orderNo);
+        record.setCreatedAt(LocalDateTime.now());
+        creditRecordMapper.insert(record);
+    }
+
+    /** 已完成订单售后退货：履历追加退货事件。 */
+    private void writeReturnHistory(TradeOrder order, Item item) {
+        ItemHistory history = new ItemHistory();
+        history.setItemId(item.getItemId());
+        history.setEventType("return");
+        history.setEventTime(LocalDateTime.now());
+        history.setDescription("售后退货：由 " + nickname(order.getBuyerId()) + " 退回给 "
+                + nickname(order.getSellerId()));
+        history.setRelatedUserId(order.getSellerId());
+        history.setOrderNo(order.getOrderNo());
+        historyMapper.insert(history);
+    }
+
+    /** 是否走资金账本的订单：置换单/零金额单不动账。 */
+    private boolean isCashOrder(TradeOrder order) {
+        return !"exchange".equals(order.getOrderType()) && order.getAmount() != null
+                && order.getAmount().signum() > 0;
     }
 
     public void reopenItem(Long itemId) {        itemMapper.update(null, new LambdaUpdateWrapper<Item>()
@@ -514,6 +710,15 @@ public class OrderService {
 
     public TradeOrder require(String orderNo) {
         TradeOrder order = orderMapper.selectById(orderNo);
+        if (order == null) {
+            throw BizException.notFound("订单不存在");
+        }
+        return order;
+    }
+
+    /** 状态变更前锁订单行，后续校验必须基于锁内读到的最新状态。 */
+    private TradeOrder requireForUpdate(String orderNo) {
+        TradeOrder order = orderMapper.lockByOrderNo(orderNo);
         if (order == null) {
             throw BizException.notFound("订单不存在");
         }
@@ -593,7 +798,11 @@ public class OrderService {
         if (tags == null || tags.isEmpty()) {
             return null;
         }
-        return tags.stream().filter(Objects::nonNull).map(t -> "\"" + t.replace("\"", "") + "\"")
+        return tags.stream().filter(Objects::nonNull)
+                .map(t -> t.replace("\\", "").replace("\"", ""))
+                .map(t -> t.length() > 20 ? t.substring(0, 20) : t)
+                .filter(t -> !t.isBlank())
+                .map(t -> "\"" + t + "\"")
                 .reduce((a, b) -> a + "," + b).map(s -> "[" + s + "]").orElse(null);
     }
 }

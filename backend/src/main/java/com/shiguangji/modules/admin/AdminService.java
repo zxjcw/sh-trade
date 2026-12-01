@@ -152,6 +152,9 @@ public class AdminService {
             throw BizException.badRequest("分类名称不能为空");
         }
         String name = request.name().trim();
+        if (name.length() > 64) {
+            throw BizException.badRequest("分类名称最多 64 个字符");
+        }
         Long parentId = request.parentId();
         if (parentId != null) {
             Category parent = categoryMapper.selectById(parentId);
@@ -188,6 +191,9 @@ public class AdminService {
         }
         if (request != null && request.name() != null && !request.name().isBlank()) {
             String name = request.name().trim();
+            if (name.length() > 64) {
+                throw BizException.badRequest("分类名称最多 64 个字符");
+            }
             Long conflict = categoryMapper.selectCount(new LambdaQueryWrapper<Category>()
                     .eq(Category::getName, name)
                     .ne(Category::getCategoryId, id)
@@ -236,8 +242,15 @@ public class AdminService {
         if (request == null || request.name() == null || request.name().isBlank()) {
             throw BizException.badRequest("自提点名称不能为空");
         }
+        String name = request.name().trim();
+        if (name.length() > 64) {
+            throw BizException.badRequest("自提点名称最多 64 个字符");
+        }
+        if (request.address() != null && request.address().length() > 128) {
+            throw BizException.badRequest("自提点地址最多 128 个字符");
+        }
         PickupPoint point = new PickupPoint();
-        point.setName(request.name().trim());
+        point.setName(name);
         point.setAddress(request.address());
         point.setCoordinate(request.coordinate());
         pickupPointMapper.insert(point);
@@ -251,9 +264,16 @@ public class AdminService {
             throw BizException.notFound("自提点不存在");
         }
         if (request != null && request.name() != null && !request.name().isBlank()) {
-            point.setName(request.name().trim());
+            String name = request.name().trim();
+            if (name.length() > 64) {
+                throw BizException.badRequest("自提点名称最多 64 个字符");
+            }
+            point.setName(name);
         }
         if (request != null && request.address() != null) {
+            if (request.address().length() > 128) {
+                throw BizException.badRequest("自提点地址最多 128 个字符");
+            }
             point.setAddress(request.address());
         }
         if (request != null && request.coordinate() != null) {
@@ -295,6 +315,9 @@ public class AdminService {
         Long exists = userMapper.selectCount(new LambdaQueryWrapper<AppUser>().eq(AppUser::getUsername, username));
         if (exists != null && exists > 0) {
             throw BizException.conflict("用户名已被占用");
+        }
+        if (request.nickname() != null && request.nickname().trim().length() > 32) {
+            throw BizException.badRequest("昵称最多 32 个字符");
         }
         AppUser operator = new AppUser();
         operator.setUsername(username);

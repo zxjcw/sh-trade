@@ -44,6 +44,12 @@ public class AuthService {
         if (password == null || password.length() < 6) {
             throw BizException.badRequest("密码至少 6 位");
         }
+        if (nickname != null && nickname.trim().length() > 32) {
+            throw BizException.badRequest("昵称最多 32 个字符");
+        }
+        if (contact != null && contact.trim().length() > 64) {
+            throw BizException.badRequest("联系方式最多 64 个字符");
+        }
         Long exists = userMapper.selectCount(new LambdaQueryWrapper<AppUser>()
                 .eq(AppUser::getUsername, name));
         if (exists != null && exists > 0) {

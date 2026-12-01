@@ -76,6 +76,10 @@ public class ExchangeService {
             throw BizException.badRequest("只有上架中的物品可以发起置换");
         }
         String matchType = "specific".equals(request.matchType()) ? "specific" : "condition";
+        String keyword = request.keyword() == null ? null : request.keyword().trim();
+        if (keyword != null && keyword.length() > 64) {
+            throw BizException.badRequest("置换关键词最多 64 个字符");
+        }
         Item targetItem = null;
         if ("specific".equals(matchType)) {
             if (request.targetItemId() == null) {
@@ -88,7 +92,7 @@ public class ExchangeService {
             if (Objects.equals(targetItem.getCurrentHolderId(), me.getUserId())) {
                 throw BizException.badRequest("不能与自己置换");
             }
-        } else if (request.targetCategoryId() == null && (request.keyword() == null || request.keyword().isBlank())) {
+        } else if (request.targetCategoryId() == null && (keyword == null || keyword.isBlank())) {
             throw BizException.badRequest("请填写期望的分类或关键词");
         }
         Long active = intentMapper.selectCount(new LambdaQueryWrapper<ExchangeIntent>()
@@ -104,7 +108,7 @@ public class ExchangeService {
         intent.setMatchType(matchType);
         intent.setTargetItemId(targetItem == null ? null : targetItem.getItemId());
         intent.setTargetCategoryId(request.targetCategoryId());
-        intent.setKeyword(request.keyword());
+        intent.setKeyword(keyword);
         intent.setStatus("active");
         intent.setCreatedAt(LocalDateTime.now());
         intentMapper.insert(intent);
@@ -150,7 +154,7 @@ public class ExchangeService {
         }
         LocalDateTime now = LocalDateTime.now();
         if (plan.getConfirmDeadline() != null && now.isAfter(plan.getConfirmDeadline())) {
-            voidPlan(plan, intents, "置换确认超时，方案已失效");
+            // 定时任务会在数秒内作废超时方案；此处不直接作废，避免抛异常把作废动作一起回滚
             throw BizException.badRequest("确认已超时，方案已失效");
         }
         switch (index) {
@@ -208,6 +212,14 @@ public class ExchangeService {
     }
 
     private void activate(ExchangePlan plan, List<ExchangeIntent> intents) {
+        // 全部确认前，若参与物品已不可交易，方案作废
+        for (ExchangeIntent intent : intents) {
+            Item item = itemMapper.selectById(intent.getMyItemId());
+            if (item == null || !"on_sale".equals(item.getStatus())) {
+                voidPlan(plan, intents, "参与置换的物品状态已变化，方案已失效");
+                return;
+            }
+        }
         plan.setStatus("active");
         planMapper.updateById(plan);
         List<ExchangeIntent> ring = new ArrayList<>(intents);
@@ -270,8 +282,8 @@ public class ExchangeService {
     }
 
     /**
-     * 方案参与意向。表约束 ck_plan_participants 规定 2 人环只落 intent_a_id（B/C 必须为空），
-     * 因此 2 人环的第二方意向按 A 的物品与目标物品实时反查。
+     * 方案参与意向。V4 起 2 人环也把第二方意向写入 intent_b_id；
+     * 对 V4 之前创建的历史方案（B 为空），仍按 A 的物品与目标物品实时反查兼容。
      */
     private List<ExchangeIntent> intentsOf(ExchangePlan plan) {
         List<ExchangeIntent> list = new ArrayList<>();
@@ -280,20 +292,45 @@ public class ExchangeService {
             return List.of();
         }
         list.add(a);
-        if (plan.getRingType() != null && plan.getRingType() == 2 && plan.getIntentBId() == null) {
+        if (plan.getIntentBId() != null) {
+            ExchangeIntent b = intentMapper.selectById(plan.getIntentBId());
+            if (b != null) {
+                list.add(b);
+            }
+        } else if (plan.getRingType() != null && plan.getRingType() == 2) {
+            // 兼容 V4 之前的历史方案：第二方意向未落库
             ExchangeIntent partner = partnerOf(a);
             if (partner != null) {
                 list.add(partner);
             }
             return list;
         }
-        if (plan.getIntentBId() != null) {
-            list.add(intentMapper.selectById(plan.getIntentBId()));
-        }
         if (plan.getIntentCId() != null) {
             list.add(intentMapper.selectById(plan.getIntentCId()));
         }
         return list.stream().filter(Objects::nonNull).toList();
+    }
+
+    /** 交易模块完成一张置换单后回调：其余置换单都已完成时，把方案置为已完成。 */
+    public void onExchangeOrderCompleted(TradeOrder order) {
+        if (order.getPlanId() == null) {
+            return;
+        }
+        ExchangePlan plan = planMapper.selectById(order.getPlanId());
+        if (plan == null || !"active".equals(plan.getStatus())) {
+            return;
+        }
+        Long remaining = orderMapper.selectCount(new LambdaQueryWrapper<TradeOrder>()
+                .eq(TradeOrder::getPlanId, order.getPlanId())
+                .ne(TradeOrder::getTradeStatus, "completed"));
+        if (remaining != null && remaining == 0) {
+            plan.setStatus("completed");
+            planMapper.updateById(plan);
+            for (ExchangeIntent intent : intentsOf(plan)) {
+                notificationService.send(intent.getUserId(), "exchange", "plan", plan.getPlanId(),
+                        "置换已完成，感谢使用拾光集。", null);
+            }
+        }
     }
 
     /** 反查与 A 成 2 人环的另一方意向。 */
@@ -390,8 +427,8 @@ public class ExchangeService {
         ExchangePlan plan = new ExchangePlan();
         plan.setRingType(ringType);
         plan.setIntentAId(a.getIntentId());
-        // 2 人环受 ck_plan_participants 约束：B/C 必须为空，第二方按 A 反查
-        plan.setIntentBId(ringType == 2 ? null : b.getIntentId());
+        // V4 起 2 人环也持久化第二方意向，避免实时反查带来的不确定性
+        plan.setIntentBId(b.getIntentId());
         plan.setIntentCId(c == null ? null : c.getIntentId());
         plan.setStatus("pending");
         plan.setConfirmDeadline(LocalDateTime.now().plus(properties.timeout().exchangeConfirm()));

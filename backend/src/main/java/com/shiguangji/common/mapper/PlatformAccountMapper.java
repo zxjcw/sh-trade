@@ -18,6 +18,7 @@ public interface PlatformAccountMapper extends BaseMapper<PlatformAccount> {
     @Update("UPDATE platform_account SET escrow_balance = escrow_balance + #{amount}, total_inflow = total_inflow + #{amount}, updated_at = NOW() WHERE account_no = 1")
     int inflow(@Param("amount") BigDecimal amount);
 
-    @Update("UPDATE platform_account SET escrow_balance = escrow_balance - #{amount}, total_outflow = total_outflow + #{amount}, updated_at = NOW() WHERE account_no = 1")
+    @Update("UPDATE platform_account SET escrow_balance = escrow_balance - #{amount}, total_outflow = total_outflow + #{amount}, updated_at = NOW() "
+            + "WHERE account_no = 1 AND escrow_balance >= #{amount}")
     int outflow(@Param("amount") BigDecimal amount);
 }
