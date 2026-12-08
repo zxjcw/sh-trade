@@ -32,6 +32,8 @@ springdoc:
 
 app:
   upload-dir: ${UPLOAD_DIR:/data/uploads}
+  jwt:
+    secret: ${JWT_SECRET}
   bootstrap:
     enabled: ${APP_BOOTSTRAP_ENABLED:false}
     admin-username: ${APP_ADMIN_USERNAME:}

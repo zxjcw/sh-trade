@@ -25,12 +25,10 @@ public class LedgerService {
     private static final long PLATFORM_ACCOUNT = 1L;
 
     /**
-     * 平台流水的账户标识。payment_record 的唯一键是
-     * (order_no, payment_type, account_identifier)，不含 account_type，
-     * 平台账户号 1 会与 user_id=1 撞号，所以平台侧统一用 0 作为哨兵值
-     * （用户主键从 1 开始）。该列仅用于对账，不参与关联查询。
+     * 平台流水的账户标识，等于 platform_account.account_no。
+     * V4 起唯一键包含 account_type，因此平台账户 1 与用户 1 不会冲突。
      */
-    private static final long PLATFORM_LEDGER_ID = 0L;
+    private static final long PLATFORM_LEDGER_ID = PLATFORM_ACCOUNT;
 
     private final AppUserMapper userMapper;
     private final PlatformAccountMapper platformMapper;

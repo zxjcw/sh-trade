@@ -12,7 +12,8 @@ public record AppProperties(
         String uploadDir,
         Timeout timeout,
         Jwt jwt,
-        Limits limits
+        Limits limits,
+        Bootstrap bootstrap
 ) {
 
     public record Timeout(
@@ -29,5 +30,8 @@ public record AppProperties(
     }
 
     public record Limits(Integer rechargeMax, Integer maxOpenBounties, Integer bountyTolerance) {
+    }
+
+    public record Bootstrap(Boolean enabled, String adminUsername, String adminPassword) {
     }
 }

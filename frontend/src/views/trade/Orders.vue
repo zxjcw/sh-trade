@@ -197,7 +197,7 @@ onMounted(load)
 
         <div class="order-body">
           <div class="thumb">
-            <CoverImage :seed="order.itemCoverSeed" :title="order.itemTitle" />
+            <CoverImage :seed="order.itemCoverSeed" :url="order.itemCoverUrl" :title="order.itemTitle" />
           </div>
           <div class="order-info">
             <router-link class="item-title" :to="`/items/${order.itemId}`">{{ order.itemTitle }}</router-link>

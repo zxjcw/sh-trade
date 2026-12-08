@@ -14,8 +14,8 @@ const auth = useAuthStore()
 const formRef = ref<FormInstance>()
 const loading = ref(false)
 const form = reactive({
-  username: 'student',
-  password: '123456'
+  username: isMockMode ? 'student' : '',
+  password: isMockMode ? '123456' : ''
 })
 
 const rules: FormRules = {

@@ -37,6 +37,7 @@ public class OrderAssembler {
         PickupPoint point = order.getPickupPointId() == null ? null
                 : pickupPointMapper.selectById(order.getPickupPointId());
         Integer coverSeed = item == null ? null : coverSeed(item.getItemId());
+        String coverUrl = item == null ? null : coverUrl(item.getItemId());
         DeliveryRecord delivery = deliveryMapper.selectOne(new LambdaQueryWrapper<DeliveryRecord>()
                 .eq(DeliveryRecord::getOrderNo, order.getOrderNo()));
         DeliveryInfoDto deliveryInfo = delivery == null ? null : new DeliveryInfoDto(
@@ -47,7 +48,7 @@ public class OrderAssembler {
                 .eq(Review::getReviewerId, viewerId)
                 .ne(Review::getStatus, "void")) > 0;
         return new OrderDto(order.getOrderNo(), order.getOrderType(), order.getItemId(),
-                item == null ? null : item.getTitle(), coverSeed,
+                item == null ? null : item.getTitle(), coverSeed, coverUrl,
                 item == null ? null : item.getConditionCode(),
                 order.getBuyerId(), buyer == null ? null : buyer.getNickname(),
                 order.getSellerId(), seller == null ? null : seller.getNickname(),
@@ -58,12 +59,7 @@ public class OrderAssembler {
     }
 
     private Integer coverSeed(Long itemId) {
-        ItemImage cover = imageMapper.selectOne(new LambdaQueryWrapper<ItemImage>()
-                .eq(ItemImage::getItemId, itemId)
-                .eq(ItemImage::getStatus, "active")
-                .orderByDesc(ItemImage::getIsCover)
-                .orderByAsc(ItemImage::getSortOrder)
-                .last("LIMIT 1"));
+        ItemImage cover = coverImage(itemId);
         if (cover == null || cover.getPath() == null || !cover.getPath().startsWith("seed:")) {
             return null;
         }
@@ -72,5 +68,22 @@ public class OrderAssembler {
         } catch (NumberFormatException ex) {
             return Math.abs(cover.getPath().hashCode() % 24) + 1;
         }
+    }
+
+    private String coverUrl(Long itemId) {
+        ItemImage cover = coverImage(itemId);
+        if (cover == null || cover.getPath() == null || cover.getPath().startsWith("seed:")) {
+            return null;
+        }
+        return cover.getPath();
+    }
+
+    private ItemImage coverImage(Long itemId) {
+        return imageMapper.selectOne(new LambdaQueryWrapper<ItemImage>()
+                .eq(ItemImage::getItemId, itemId)
+                .eq(ItemImage::getStatus, "active")
+                .orderByDesc(ItemImage::getIsCover)
+                .orderByAsc(ItemImage::getSortOrder)
+                .last("LIMIT 1"));
     }
 }

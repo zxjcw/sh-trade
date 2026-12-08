@@ -121,6 +121,7 @@ onMounted(load)
             <div class="main-image">
               <CoverImage
                 :seed="gallery[activeImage]?.seed ?? item.coverSeed"
+                :url="gallery[activeImage]?.url"
                 :title="item.title"
               />
             </div>
@@ -133,7 +134,7 @@ onMounted(load)
                 :class="{ active: activeImage === index }"
                 @click="activeImage = index"
               >
-                <CoverImage :seed="image.seed" :title="item.title" />
+                <CoverImage :seed="image.seed" :url="image.url" :title="item.title" />
               </button>
             </div>
           </div>

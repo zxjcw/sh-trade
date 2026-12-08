@@ -5,6 +5,8 @@ import { ElMessage } from 'element-plus'
 import { Plus } from '@element-plus/icons-vue'
 import type { FormInstance, FormRules, UploadFile, UploadUserFile } from 'element-plus'
 import { catalogApi } from '@/api/catalog'
+import { isMockMode } from '@/api/client'
+import { fileApi } from '@/api/file'
 import { itemApi } from '@/api/item'
 import type { Category, ItemCondition, NotesTag } from '@/types'
 import { conditionOptions } from '@/utils/status'
@@ -64,6 +66,14 @@ async function submit() {
   await formRef.value?.validate()
   loading.value = true
   try {
+    const images: string[] = []
+    if (!isMockMode) {
+      for (const file of files.value) {
+        if (!file.raw) continue
+        const uploaded = await fileApi.upload(file.raw)
+        images.push(uploaded.url)
+      }
+    }
     const item = await itemApi.create({
       title: form.title,
       categoryId: Number(form.categoryId),
@@ -74,7 +84,8 @@ async function submit() {
       description: form.description,
       source: form.source,
       notesTag: form.notesTag,
-      coverSeed: Math.floor(Math.random() * 900) + 20
+      coverSeed: Math.floor(Math.random() * 900) + 20,
+      images: images.length ? images : undefined
     })
     ElMessage.success('已提交审核，通过后将自动上架')
     router.push(`/items/${item.id}`)
@@ -178,7 +189,9 @@ onMounted(async () => {
         >
           <el-icon><Plus /></el-icon>
         </el-upload>
-        <p class="upload-hint">演示环境不会真正上传文件，提交后会用图录版式占位封面展示。</p>
+        <p class="upload-hint">
+          {{ isMockMode ? '演示环境不会真正上传文件，提交后会用图录版式占位封面展示。' : '支持 jpg / png / webp / gif，单张不超过 5 MB，最多 3 张。' }}
+        </p>
       </section>
 
       <div class="submit-bar">

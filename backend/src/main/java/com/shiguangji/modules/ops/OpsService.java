@@ -289,11 +289,11 @@ public class OpsService {
     }
 
     public ReportDataDto report() {
-        long total = reportMapper.totalOrders();
-        long refunded = reportMapper.refundedOrders();
-        BigDecimal refundRate = total == 0 ? BigDecimal.ZERO
+        long paid = reportMapper.paidOrders();
+        long refunded = reportMapper.refundedLedgerOrders();
+        BigDecimal refundRate = paid == 0 ? BigDecimal.ZERO
                 : BigDecimal.valueOf(refunded).multiply(BigDecimal.valueOf(100))
-                .divide(BigDecimal.valueOf(total), 2, RoundingMode.HALF_UP);
+                .divide(BigDecimal.valueOf(paid), 2, RoundingMode.HALF_UP);
         List<CategoryStatDto> categories = reportMapper.categoryStats().stream()
                 .map(this::categoryStat).toList();
         List<MonthlyStatDto> months = reportMapper.monthlyStats().stream()
