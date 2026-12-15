@@ -32,7 +32,6 @@ public record AppProperties(
     public record Limits(Integer rechargeMax, Integer maxOpenBounties, Integer bountyTolerance) {
     }
 
-    /** 仅 prod 使用：首次启动创建管理员账号。 */
     public record Bootstrap(Boolean enabled, String adminUsername, String adminPassword) {
     }
 }

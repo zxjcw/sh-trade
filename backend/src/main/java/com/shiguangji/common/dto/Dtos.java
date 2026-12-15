@@ -51,7 +51,8 @@ public final class Dtos {
 
     public record OrderDto(
             String id, String type, Long itemId, String itemTitle, Integer itemCoverSeed,
-            String itemCondition, Long buyerId, String buyerName, Long sellerId, String sellerName,
+            String itemCoverUrl, String itemCondition, Long buyerId, String buyerName,
+            Long sellerId, String sellerName,
             BigDecimal amount, String deliveryMethod, Long pickupPointId, String pickupPointName,
             String tradeStatus, String afterSaleStatus, LocalDateTime createdAt, LocalDateTime payDeadline,
             LocalDateTime confirmDeadline, LocalDateTime paidAt, LocalDateTime completedAt, Boolean reviewed,

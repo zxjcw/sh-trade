@@ -217,7 +217,7 @@ onMounted(load)
           <aside class="aside">
             <section class="surface item-card">
               <div class="thumb">
-                <CoverImage :seed="order.itemCoverSeed" :title="order.itemTitle" />
+                <CoverImage :seed="order.itemCoverSeed" :url="order.itemCoverUrl" :title="order.itemTitle" />
               </div>
               <div class="item-info">
                 <strong>{{ order.itemTitle }}</strong>

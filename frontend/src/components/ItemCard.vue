@@ -1,10 +1,12 @@
 <script setup lang="ts">
+import { computed } from 'vue'
 import { conditionLabels } from '@/utils/status'
 import type { Item } from '@/types'
 import CoverImage from './CoverImage.vue'
 import StatusTag from './StatusTag.vue'
 
-defineProps<{ item: Item }>()
+const props = defineProps<{ item: Item }>()
+const coverUrl = computed(() => props.item.images.find((image) => image.isCover)?.url)
 </script>
 
 <template>
@@ -12,6 +14,7 @@ defineProps<{ item: Item }>()
     <div class="plate">
       <CoverImage
         :seed="item.coverSeed"
+        :url="coverUrl"
         :title="item.title"
         :badge="conditionLabels[item.condition]"
       />

@@ -22,6 +22,7 @@ export interface CreateItemPayload {
   source: 'platform' | 'offline'
   notesTag: NotesTag
   coverSeed?: number
+  images?: string[]
 }
 
 export const itemApi = {

@@ -15,14 +15,14 @@ import java.math.BigDecimal;
 import java.time.LocalDateTime;
 
 /**
- * 仅 prod：按 app.bootstrap.* 配置创建初始管理员，幂等。
- * 生产库不加载演示数据，没有这个入口就无法登录管理端。
+ * 生产环境首次启动创建管理员账号。
+ * 只读取环境变量，不在代码或 SQL 中写死密码。
  */
 @Slf4j
 @Component
 @Profile("prod")
 @RequiredArgsConstructor
-public class AdminBootstrapInitializer implements ApplicationRunner {
+public class AdminBootstrap implements ApplicationRunner {
 
     private final AppProperties properties;
     private final AppUserMapper userMapper;
@@ -34,20 +34,27 @@ public class AdminBootstrapInitializer implements ApplicationRunner {
         if (bootstrap == null || !Boolean.TRUE.equals(bootstrap.enabled())) {
             return;
         }
-        String username = bootstrap.adminUsername();
+
+        String username = trimToNull(bootstrap.adminUsername());
         String password = bootstrap.adminPassword();
-        if (username == null || username.isBlank() || password == null || password.isBlank()) {
-            log.warn("app.bootstrap.enabled=true 但未配置 APP_ADMIN_USERNAME / APP_ADMIN_PASSWORD，跳过管理员创建");
+        if (username == null || password == null || password.isBlank()) {
+            log.warn("APP_BOOTSTRAP_ENABLED=true，但 APP_ADMIN_USERNAME / APP_ADMIN_PASSWORD 未配置，跳过管理员初始化");
             return;
         }
+        if (password.length() < 8) {
+            log.warn("APP_ADMIN_PASSWORD 少于 8 位，拒绝初始化管理员；请修改 .env 后重启");
+            return;
+        }
+
         Long exists = userMapper.selectCount(new LambdaQueryWrapper<AppUser>()
-                .eq(AppUser::getUsername, username.trim()));
+                .eq(AppUser::getUsername, username));
         if (exists != null && exists > 0) {
-            log.info("管理员账号 {} 已存在，跳过 bootstrap", username);
+            log.info("管理员账号 {} 已存在，跳过初始化", username);
             return;
         }
+
         AppUser admin = new AppUser();
-        admin.setUsername(username.trim());
+        admin.setUsername(username);
         admin.setPasswordHash(passwordEncoder.encode(password));
         admin.setNickname("校方管理员");
         admin.setRole("admin");
@@ -58,6 +65,15 @@ public class AdminBootstrapInitializer implements ApplicationRunner {
         admin.setCreatedAt(LocalDateTime.now());
         admin.setUpdatedAt(LocalDateTime.now());
         userMapper.insert(admin);
-        log.info("已创建初始管理员账号 {}", username);
+
+        log.info("已创建初始管理员账号：{}（请登录后尽快修改密码）", username);
+    }
+
+    private static String trimToNull(String value) {
+        if (value == null) {
+            return null;
+        }
+        String trimmed = value.trim();
+        return trimmed.isEmpty() ? null : trimmed;
     }
 }

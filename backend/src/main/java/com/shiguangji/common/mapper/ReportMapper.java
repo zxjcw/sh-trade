@@ -19,11 +19,19 @@ public interface ReportMapper {
     @Select("SELECT COALESCE(SUM(amount), 0) FROM trade_order WHERE trade_status = 'completed'")
     BigDecimal completedAmount();
 
-    @Select("SELECT COUNT(*) FROM trade_order")
-    long totalOrders();
+    @Select("""
+            SELECT COUNT(DISTINCT order_no)
+            FROM payment_record
+            WHERE account_type = 'user' AND payment_type = 'payment' AND order_no IS NOT NULL
+            """)
+    long paidOrders();
 
-    @Select("SELECT COUNT(*) FROM trade_order WHERE after_sale_status = 'refunded'")
-    long refundedOrders();
+    @Select("""
+            SELECT COUNT(DISTINCT order_no)
+            FROM payment_record
+            WHERE account_type = 'user' AND payment_type IN ('refund', 'chargeback') AND order_no IS NOT NULL
+            """)
+    long refundedLedgerOrders();
 
     @Select("SELECT COUNT(*) FROM item WHERE status = 'pending'")
     long pendingAudits();
@@ -31,7 +39,7 @@ public interface ReportMapper {
     @Select("SELECT COUNT(*) FROM arbitration WHERE status = 'pending'")
     long pendingArbitrations();
 
-    @Select("SELECT COUNT(*) FROM app_user WHERE verify_status = 'verified'")
+    @Select("SELECT COUNT(*) FROM app_user WHERE role = 'student' AND verify_status = 'verified'")
     long verifiedUsers();
 
     @Select("SELECT COUNT(*) FROM item WHERE status = 'on_sale'")

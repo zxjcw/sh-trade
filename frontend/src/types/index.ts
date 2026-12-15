@@ -59,7 +59,8 @@ export interface PickupPoint {
 
 export interface ItemImage {
   id: number
-  seed: number
+  seed?: number
+  url?: string
   isCover: boolean
   status: 'active' | 'history'
 }
@@ -104,6 +105,7 @@ export interface Order {
   itemId: number
   itemTitle: string
   itemCoverSeed: number
+  itemCoverUrl?: string
   itemCondition: ItemCondition
   buyerId: number
   buyerName: string

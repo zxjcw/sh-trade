@@ -282,8 +282,8 @@ public class ExchangeService {
     }
 
     /**
-     * 方案参与意向。V4 起 2 人环也把第二方意向写入 intent_b_id；
-     * 对 V4 之前创建的历史方案（B 为空），仍按 A 的物品与目标物品实时反查兼容。
+     * 方案参与意向。V5 起 2 人环也把第二方意向写入 intent_b_id；
+     * 对 V5 之前创建的历史方案（B 为空），仍按 A 的物品与目标物品实时反查兼容。
      */
     private List<ExchangeIntent> intentsOf(ExchangePlan plan) {
         List<ExchangeIntent> list = new ArrayList<>();
@@ -298,7 +298,7 @@ public class ExchangeService {
                 list.add(b);
             }
         } else if (plan.getRingType() != null && plan.getRingType() == 2) {
-            // 兼容 V4 之前的历史方案：第二方意向未落库
+            // 兼容 V5 之前的历史方案：第二方意向未落库
             ExchangeIntent partner = partnerOf(a);
             if (partner != null) {
                 list.add(partner);
@@ -427,7 +427,7 @@ public class ExchangeService {
         ExchangePlan plan = new ExchangePlan();
         plan.setRingType(ringType);
         plan.setIntentAId(a.getIntentId());
-        // V4 起 2 人环也持久化第二方意向，避免实时反查带来的不确定性
+        // V5 起 2 人环也持久化第二方意向，避免实时反查带来的不确定性
         plan.setIntentBId(b.getIntentId());
         plan.setIntentCId(c == null ? null : c.getIntentId());
         plan.setStatus("pending");

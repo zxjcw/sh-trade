@@ -113,7 +113,7 @@ mvn spring-boot:run
 - 服务地址：http://localhost:8080
 - Swagger UI：http://localhost:8080/swagger-ui.html
 
-Flyway 启动时按顺序执行：`db/migration/V1__schema.sql`（21 张表）、`V2__seed.sql`（平台账户 / 分类 / 自提点）、`db/demo/V3__demo_seed.sql`（仅 dev 环境加载的演示数据）。演示账号的密码占位 `{demo}` 会由 dev 环境下的 `DemoDataInitializer` 用 BCrypt 回填为 `123456`。
+Flyway 启动时按顺序执行：`db/migration/V1__schema.sql`（21 张表）、`V2__seed.sql`（平台账户 / 分类 / 自提点）、`db/demo/V3__demo_seed.sql`（仅 dev 环境加载的演示数据）、`V4__payment_account_identifier.sql`（支付流水唯一键修正）、`V5__aftersale_and_exchange_plan.sql`（售后原因列 / 置换方案约束）。演示账号的密码占位 `{demo}` 会由 dev 环境下的 `DemoDataInitializer` 用 BCrypt 回填为 `123456`。
 
 ### 3. 启动前端
 
@@ -190,7 +190,7 @@ mock 是演示与联调前的占位实现，金额、定时任务和风控规则
 ### 资金
 
 - 只有 `payment` 模块可以写余额和平台账户，其他模块调用 `LedgerService`。
-- 每笔资金变动写两条流水（用户 / 平台），带余额快照；依赖 `(订单号, 类型, 账户标识)` 唯一键保证幂等。
+- 每笔资金变动写两条流水（用户 / 平台），带余额快照；依赖 `(订单号, 类型, 账户类型, 账户标识)` 唯一键保证幂等，平台账户标识固定为 1。
 - 金额统一 `BigDecimal`，数据库 `DECIMAL(10,2)`。
 
 ### 命名与接口

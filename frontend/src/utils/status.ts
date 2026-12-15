@@ -108,6 +108,13 @@ export const notificationTypeLabels: Record<NotificationType, string> = {
   order_completed: '订单完成'
 }
 
+export const creditReasonLabels: Record<string, string> = {
+  order_complete: '完成交易',
+  arbitration_rollback: '售后回滚',
+  aftersale_refund: '售后退款',
+  aftersale_chargeback: '售后扣回'
+}
+
 export const notificationTypeColors: Record<NotificationType, string> = {
   verification: 'success',
   audit: 'warning',

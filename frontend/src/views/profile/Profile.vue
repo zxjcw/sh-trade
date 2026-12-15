@@ -6,6 +6,7 @@ import { itemApi } from '@/api/item'
 import { useAuthStore } from '@/stores/auth'
 import type { CreditRecord, Item, Review } from '@/types'
 import { formatDate, formatMoney, formatTime } from '@/utils/format'
+import { creditReasonLabels } from '@/utils/status'
 import PageHeader from '@/components/PageHeader.vue'
 import ItemCard from '@/components/ItemCard.vue'
 import EmptyState from '@/components/EmptyState.vue'
@@ -103,7 +104,7 @@ onMounted(load)
               placement="top"
             >
               <div class="credit-row">
-                <span class="reason">{{ record.reason }}</span>
+                <span class="reason">{{ creditReasonLabels[record.reason] ?? record.reason }}</span>
                 <el-tag :type="record.change >= 0 ? 'success' : 'danger'" effect="light" round size="small">
                   {{ record.change >= 0 ? '+' : '' }}{{ record.change }}
                 </el-tag>
