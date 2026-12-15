@@ -105,7 +105,7 @@ export const notificationTypeLabels: Record<NotificationType, string> = {
   aftersale_result: '售后结果',
   arbitration_accepted: '仲裁受理',
   arbitration_result: '仲裁结果',
-  order_completed: '订单完成'
+  order_completed: '订单动态'
 }
 
 export const creditReasonLabels: Record<string, string> = {

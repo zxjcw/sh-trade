@@ -12,7 +12,7 @@ import {
   deliveryMethodLabels
 } from '@/utils/status'
 import { formatMoney, formatTime } from '@/utils/format'
-import { canApplyAftersale } from '@/utils/order'
+import { canApplyAftersale, canConfirmReceipt } from '@/utils/order'
 import PageHeader from '@/components/PageHeader.vue'
 import CoverImage from '@/components/CoverImage.vue'
 import StatusTag from '@/components/StatusTag.vue'
@@ -116,7 +116,9 @@ async function cancel(order: Order) {
 
 async function confirmReceipt(order: Order) {
   await ElMessageBox.confirm(
-    `确认已收到「${order.itemTitle}」吗？确认后款项将放款给卖家。`,
+    order.type === 'exchange'
+      ? `确认已收到置换物品「${order.itemTitle}」吗？`
+      : `确认已收到「${order.itemTitle}」吗？确认后平台将把货款转给卖家。`,
     '确认收货',
     { confirmButtonText: '确认收货', cancelButtonText: '取消', type: 'warning' }
   )
@@ -215,12 +217,14 @@ onMounted(load)
             <p v-if="order.tradeStatus === 'pending_payment'" class="countdown">
               支付倒计时 <CountdownText :deadline="order.payDeadline" />
             </p>
-            <p v-else-if="order.tradeStatus === 'pending_confirm'" class="countdown">
+            <p v-else-if="canConfirmReceipt(order)" class="countdown">
               自动确认倒计时 <CountdownText :deadline="order.confirmDeadline" />
             </p>
           </div>
           <div class="order-actions">
-            <el-button size="small" @click="router.push(`/orders/${order.id}`)">订单详情</el-button>
+            <el-button size="small" @click="router.push(`/orders/${order.id}`)">
+              {{ order.tradeStatus === 'pending_delivery' ? '查看交付安排' : '订单详情' }}
+            </el-button>
 
             <template v-if="role === 'buyer'">
               <el-button
@@ -240,7 +244,7 @@ onMounted(load)
                 取消订单
               </el-button>
               <el-button
-                v-if="order.tradeStatus === 'pending_confirm'"
+                v-if="canConfirmReceipt(order)"
                 size="small"
                 type="primary"
                 @click="confirmReceipt(order)"

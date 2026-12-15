@@ -69,6 +69,7 @@ public class TradeScheduler {
     private void autoConfirm(LocalDateTime now) {
         List<TradeOrder> orders = orderMapper.selectList(new LambdaQueryWrapper<TradeOrder>()
                 .eq(TradeOrder::getTradeStatus, "pending_confirm")
+                .eq(TradeOrder::getAfterSaleStatus, "none")
                 .lt(TradeOrder::getConfirmDeadline, now));
         for (TradeOrder order : orders) {
             try {

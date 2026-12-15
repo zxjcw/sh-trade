@@ -25,7 +25,7 @@ const deliveryMethod = ref<DeliveryMethod>('meetup')
 const pickupPointId = ref<number>()
 
 const deliveryOptions: { value: DeliveryMethod; label: string; hint: string }[] = [
-  { value: 'meetup', label: '当面交易', hint: '双方约定时间地点，见面扫码核验' },
+  { value: 'meetup', label: '当面交易', hint: '卖家填写约定时间和地点，买家见面验货后确认交付' },
   { value: 'pickup', label: '自提点自提', hint: '卖家送件到校内自提点，买家凭取件码取件' }
 ]
 

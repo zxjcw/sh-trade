@@ -34,6 +34,18 @@ export const tradeApi = {
   cancel(id: string) {
     return http.post<Order>(`/orders/${id}/cancel`)
   },
+  meetup(id: string, payload: { time: string; place: string }) {
+    return http.post<Order>(`/orders/${id}/delivery/meetup`, payload)
+  },
+  verify(id: string) {
+    return http.post<Order>(`/orders/${id}/delivery/verify`)
+  },
+  inbound(id: string) {
+    return http.post<Order>(`/orders/${id}/delivery/inbound`)
+  },
+  outbound(id: string) {
+    return http.post<Order>(`/orders/${id}/delivery/outbound`)
+  },
   confirm(id: string) {
     return http.post<Order>(`/orders/${id}/confirm`)
   },

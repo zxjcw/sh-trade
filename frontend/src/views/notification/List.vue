@@ -37,7 +37,7 @@ onMounted(() => {
     <PageHeader
       eyebrow="NOTIFICATIONS"
       title="消息通知"
-      subtitle="平台只发送认证、审核、悬赏、置换、售后、仲裁和订单完成类通知。"
+      subtitle="查看交付安排、取件提醒、交易结果和其他平台通知。"
     >
       <template #actions>
         <el-button round :disabled="store.unreadCount === 0" @click="markAll">全部已读</el-button>

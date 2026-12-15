@@ -92,7 +92,7 @@ public class NotificationService {
             case "aftersale_result" -> "售后结果";
             case "arbitration_accepted" -> "仲裁受理";
             case "arbitration_result" -> "仲裁结果";
-            case "order_completed" -> "交易完成";
+            case "order_completed" -> "订单动态";
             default -> "系统通知";
         };
     }

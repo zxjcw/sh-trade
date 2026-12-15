@@ -200,7 +200,7 @@ public class OrderService {
         if ("completed".equals(order.getTradeStatus())) {
             return assembler.toDto(order, me.getUserId());
         }
-        if (!"pending_confirm".equals(order.getTradeStatus())) {
+        if (!canConfirm(order)) {
             throw BizException.badRequest("当前订单状态不可确认收货");
         }
         complete(order);
@@ -211,10 +211,15 @@ public class OrderService {
     @Transactional
     public void completeBySystem(String orderNo) {
         TradeOrder order = orderMapper.lockByOrderNo(orderNo);
-        if (order == null || "completed".equals(order.getTradeStatus())) {
+        if (order == null || !canConfirm(order) || order.getConfirmDeadline() == null
+                || order.getConfirmDeadline().isAfter(LocalDateTime.now())) {
             return;
         }
         complete(order);
+    }
+
+    private static boolean canConfirm(TradeOrder order) {
+        return "pending_confirm".equals(order.getTradeStatus()) && "none".equals(order.getAfterSaleStatus());
     }
 
     /** 完成交易：放款、物品归属转移、履历、信用、悬赏、通知。幂等，调用方需已持有订单行锁。 */
@@ -409,10 +414,18 @@ public class OrderService {
         if (!"meetup".equals(order.getDeliveryMethod())) {
             throw BizException.badRequest("该订单不是面交方式");
         }
+        LocalDateTime time = request == null ? null : parseTime(request.time());
+        if (time == null) {
+            throw BizException.badRequest("请填写有效的面交时间");
+        }
+        String place = request.place() == null ? "" : request.place().strip();
+        if (place.isEmpty() || place.length() > 128) {
+            throw BizException.badRequest("面交地点须为 1 至 128 个字符");
+        }
         DeliveryRecord record = deliveryOf(orderNo);
         record.setMethod("meetup");
-        record.setAgreedTime(request == null ? null : parseTime(request.time()));
-        record.setMeetupPlace(request == null ? null : request.place());
+        record.setAgreedTime(time);
+        record.setMeetupPlace(place);
         if (record.getDeliveryId() == null) {
             deliveryMapper.insert(record);
         } else {
@@ -427,9 +440,8 @@ public class OrderService {
     public OrderDto verify(String orderNo) {
         AppUser me = userService.current();
         TradeOrder order = requireForUpdate(orderNo);
-        if (!Objects.equals(order.getBuyerId(), me.getUserId())
-                && !Objects.equals(order.getSellerId(), me.getUserId())) {
-            throw BizException.forbidden("只有交易双方可以确认交付");
+        if (!Objects.equals(order.getBuyerId(), me.getUserId())) {
+            throw BizException.forbidden("请由买家在验货后确认面交");
         }
         if (!"pending_delivery".equals(order.getTradeStatus())) {
             throw BizException.badRequest("当前订单状态不可确认交付");
@@ -438,13 +450,11 @@ public class OrderService {
             throw BizException.badRequest("自提订单请走入库/取件流程");
         }
         DeliveryRecord record = deliveryOf(orderNo);
-        record.setVerifyTime(LocalDateTime.now());
-        record.setMethod(record.getMethod() == null ? order.getDeliveryMethod() : record.getMethod());
-        if (record.getDeliveryId() == null) {
-            deliveryMapper.insert(record);
-        } else {
-            deliveryMapper.updateById(record);
+        if (record.getAgreedTime() == null || record.getMeetupPlace() == null || record.getMeetupPlace().isBlank()) {
+            throw BizException.badRequest("请等待卖家填写面交时间和地点");
         }
+        record.setVerifyTime(LocalDateTime.now());
+        deliveryMapper.updateById(record);
         moveToPendingConfirm(order);
         return assembler.toDto(orderMapper.selectById(orderNo), me.getUserId());
     }
@@ -463,6 +473,10 @@ public class OrderService {
             throw BizException.badRequest("当前订单状态不可入库");
         }
         DeliveryRecord record = deliveryOf(orderNo);
+        if (record.getInboundTime() != null) {
+            // 重复提交时保留第一次入库的时间和取件码。
+            return assembler.toDto(order, me.getUserId());
+        }
         record.setMethod("pickup");
         record.setPickupPointId(order.getPickupPointId());
         record.setInboundTime(LocalDateTime.now());
@@ -783,13 +797,9 @@ public class OrderService {
         if (raw == null || raw.isBlank()) {
             return null;
         }
-        String text = raw.trim().replace('T', ' ');
-        if (text.length() == 16) {
-            text = text + ":00";
-        }
         try {
-            return LocalDateTime.parse(text, DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss"));
-        } catch (RuntimeException ignored) {
+            return LocalDateTime.parse(raw.trim().replace(' ', 'T'));
+        } catch (java.time.format.DateTimeParseException ignored) {
             return null;
         }
     }

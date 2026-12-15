@@ -15,6 +15,7 @@ import type {
   User
 } from '@/types'
 import { maskName } from '@/utils/format'
+import { canConfirmReceipt } from '@/utils/order'
 import { getDb, nextId, saveDb } from './db'
 
 export interface MockRequest {
@@ -83,6 +84,13 @@ function findOrder(id: string): Order {
   const order = db().orders.find((entry) => entry.id === id)
   if (!order) throw new MockError(404, '订单不存在')
   return order
+}
+
+function viewOrder(order: Order, userId: number): Order {
+  if (!order.delivery?.pickupCode || (order.buyerId === userId && order.tradeStatus === 'pending_delivery')) {
+    return order
+  }
+  return { ...order, delivery: { ...order.delivery, pickupCode: undefined } }
 }
 
 function decorateItem(item: Item, user?: User): Item {
@@ -485,6 +493,7 @@ function dispatch(req: MockRequest): unknown {
     })
     if (status && status !== 'all') list = list.filter((order) => order.tradeStatus === status)
     return list.sort((a, b) => +new Date(b.createdAt) - +new Date(a.createdAt))
+      .map((order) => viewOrder(order, me.id))
   }
 
   const orderMatch = path.match(/^\/orders\/([^/]+)$/)
@@ -494,7 +503,7 @@ function dispatch(req: MockRequest): unknown {
     if (order.buyerId !== me.id && order.sellerId !== me.id && !['operator', 'admin'].includes(me.role)) {
       throw new MockError(403, '无权查看该订单')
     }
-    return order
+    return viewOrder(order, me.id)
   }
 
   if (method === 'POST' && path === '/orders') {
@@ -562,12 +571,54 @@ function dispatch(req: MockRequest): unknown {
     return order
   }
 
+  const deliveryMatch = path.match(/^\/orders\/([^/]+)\/delivery\/(meetup|verify|inbound|outbound)$/)
+  if (method === 'POST' && deliveryMatch) {
+    const me = requireUser(req.token)
+    const [, id, action] = deliveryMatch
+    const order = findOrder(id)
+    const sellerAction = action === 'meetup' || action === 'inbound'
+    if (me.id !== (sellerAction ? order.sellerId : order.buyerId)) throw new MockError(403, '无权操作该交付节点')
+    if (order.tradeStatus !== 'pending_delivery' || order.afterSaleStatus !== 'none') {
+      throw new MockError(400, '当前订单不可交付')
+    }
+    const expected = action === 'meetup' || action === 'verify' ? 'meetup' : 'pickup'
+    if (order.deliveryMethod !== expected) throw new MockError(400, '交付方式不匹配')
+    const delivery = order.delivery ?? {}
+    if (action === 'meetup') {
+      const place = String(body.place ?? '').trim()
+      const time = String(body.time ?? '').replace(' ', 'T')
+      if (!place || place.length > 128 || !Number.isFinite(Date.parse(time))) {
+        throw new MockError(400, '请填写有效的面交时间和地点')
+      }
+      order.delivery = { ...delivery, agreeTime: time, meetupPlace: place }
+      notify(order.buyerId, 'order_completed', '面交安排', `卖家约定在「${place}」面交，请查看订单。`, `/orders/${id}`)
+    } else if (action === 'inbound') {
+      if (delivery.inboundTime) return viewOrder(order, me.id)
+      const pickupCode = String(Math.floor(Math.random() * 1_000_000)).padStart(6, '0')
+      order.delivery = { ...delivery, inboundTime: now(), pickupCode }
+      notify(order.buyerId, 'order_completed', '物品已到站', `取件码 ${pickupCode}，请凭码取件。`, `/orders/${id}`)
+    } else {
+      if (action === 'verify') {
+        if (!delivery.agreeTime || !delivery.meetupPlace) throw new MockError(400, '请等待卖家填写面交安排')
+        delivery.verifyTime = now()
+      } else {
+        if (!delivery.inboundTime) throw new MockError(400, '物品尚未到达自提点')
+        delivery.outboundTime = now()
+      }
+      order.tradeStatus = 'pending_confirm'
+      order.confirmDeadline = addMinutes(10)
+    }
+    return viewOrder(order, me.id)
+  }
+
   const confirmMatch = path.match(/^\/orders\/([^/]+)\/confirm$/)
   if (method === 'POST' && confirmMatch) {
     const me = requireUser(req.token)
     const order = findOrder(confirmMatch[1])
     if (order.buyerId !== me.id) throw new MockError(403, '只有买家可以确认收货')
-    if (order.tradeStatus !== 'pending_confirm') throw new MockError(400, '订单当前不可确认')
+    if (!canConfirmReceipt(order)) {
+      throw new MockError(400, '订单当前不可确认')
+    }
     const seller = db().users.find((entry) => entry.id === order.sellerId)
     order.tradeStatus = 'completed'
     order.completedAt = now()
@@ -653,6 +704,7 @@ function dispatch(req: MockRequest): unknown {
     if (!reason) throw new MockError(400, '请填写退款原因')
 
     if (order.tradeStatus === 'pending_delivery') {
+      order.tradeStatus = 'cancelled'
       order.afterSaleStatus = 'refunded'
       applyBalance(me, order.amount, 'refund', order.id, '未发货退款')
       const item = db().items.find((entry) => entry.id === order.itemId)

@@ -42,7 +42,10 @@ public class OrderAssembler {
                 .eq(DeliveryRecord::getOrderNo, order.getOrderNo()));
         DeliveryInfoDto deliveryInfo = delivery == null ? null : new DeliveryInfoDto(
                 delivery.getAgreedTime(), delivery.getMeetupPlace(), delivery.getVerifyTime(),
-                delivery.getInboundTime(), delivery.getPickupCode(), delivery.getOutboundTime());
+                delivery.getInboundTime(),
+                order.getBuyerId().equals(viewerId) && "pending_delivery".equals(order.getTradeStatus())
+                        ? delivery.getPickupCode() : null,
+                delivery.getOutboundTime());
         boolean reviewed = viewerId != null && reviewMapper.selectCount(new LambdaQueryWrapper<Review>()
                 .eq(Review::getOrderNo, order.getOrderNo())
                 .eq(Review::getReviewerId, viewerId)

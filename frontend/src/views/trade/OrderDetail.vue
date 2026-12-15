@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, reactive, ref } from 'vue'
+import { computed, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { ArrowLeft, CircleCloseFilled } from '@element-plus/icons-vue'
@@ -12,10 +12,11 @@ import {
   deliveryMethodLabels
 } from '@/utils/status'
 import { formatMoney, formatTime } from '@/utils/format'
-import { canApplyAftersale } from '@/utils/order'
+import { canApplyAftersale, canConfirmReceipt } from '@/utils/order'
 import CoverImage from '@/components/CoverImage.vue'
 import StatusTag from '@/components/StatusTag.vue'
 import CountdownText from '@/components/CountdownText.vue'
+import DeliveryActions from './DeliveryActions.vue'
 
 const route = useRoute()
 const router = useRouter()
@@ -30,11 +31,11 @@ const isSeller = computed(() => order.value?.sellerId === auth.user?.id)
 const activeStep = computed(() => {
   switch (order.value?.tradeStatus) {
     case 'pending_payment':
-      return 1
+      return 0
     case 'pending_delivery':
-      return 2
+      return 1
     case 'pending_confirm':
-      return 3
+      return 2
     case 'completed':
       return 4
     default:
@@ -47,15 +48,19 @@ const reviewLoading = ref(false)
 const reviewForm = reactive({ rating: 5, tags: [] as string[], content: '' })
 
 async function load() {
+  const id = String(route.params.id)
   loading.value = true
   try {
-    order.value = await tradeApi.order(String(route.params.id))
+    const latest = await tradeApi.order(id)
+    if (id !== route.params.id) return
+    order.value = latest
     await auth.fetchMe()
   } catch (error) {
+    if (id !== route.params.id) return
     ElMessage.error((error as Error).message)
     router.replace('/orders')
   } finally {
-    loading.value = false
+    if (id === route.params.id) loading.value = false
   }
 }
 
@@ -86,16 +91,22 @@ async function cancel() {
 }
 
 async function confirmReceipt() {
-  if (!order.value) return
-  await ElMessageBox.confirm('确认后款项将放款给卖家，且不可撤销。', '确认收货', {
-    confirmButtonText: '确认收货',
-    cancelButtonText: '取消',
-    type: 'warning'
-  })
-  await tradeApi.confirm(order.value.id)
-  await auth.fetchMe()
-  ElMessage.success('交易完成')
-  await load()
+  const current = order.value
+  if (!current) return
+  const message = current.type === 'exchange' ? '已收到置换物品并检查无误？' : '确认收货后，平台将把货款转给卖家。'
+  try {
+    await ElMessageBox.confirm(message, '确认收货', {
+      confirmButtonText: '确认收货',
+      cancelButtonText: '取消',
+      type: 'warning'
+    })
+    if (current.id !== order.value?.id) return
+    await tradeApi.confirm(current.id)
+    ElMessage.success('交易完成')
+    await load()
+  } catch (error) {
+    if (error instanceof Error) ElMessage.error(error.message)
+  }
 }
 
 async function submitReview() {
@@ -113,7 +124,11 @@ async function submitReview() {
   }
 }
 
-onMounted(load)
+watch(() => route.params.id, () => {
+  order.value = null
+  reviewVisible.value = false
+  load()
+}, { immediate: true })
 </script>
 
 <template>
@@ -138,8 +153,8 @@ onMounted(load)
           <div v-if="order.tradeStatus === 'cancelled'" class="cancelled">
             <el-icon><CircleCloseFilled /></el-icon>
             <div>
-              <strong>订单已取消</strong>
-              <p>超时未支付或买家主动取消，物品已重新上架。</p>
+              <strong>{{ order.afterSaleStatus === 'refunded' ? '订单已退款' : '订单已取消' }}</strong>
+              <p>{{ order.afterSaleStatus === 'refunded' ? '款项已退回买家钱包。' : '超时未支付或买家主动取消，物品已重新上架。' }}</p>
             </div>
           </div>
           <el-steps v-else :active="activeStep" align-center finish-status="success">
@@ -152,8 +167,11 @@ onMounted(load)
             支付剩余时间 <CountdownText :deadline="order.payDeadline" />
             <span>超时未支付将自动取消并释放物品</span>
           </p>
-          <p v-if="order.tradeStatus === 'pending_confirm'" class="deadline">
+          <p v-if="canConfirmReceipt(order)" class="deadline">
             自动确认剩余时间 <CountdownText :deadline="order.confirmDeadline" />
+          </p>
+          <p v-else-if="order.tradeStatus === 'pending_confirm' && ['refunding', 'arbitrating'].includes(order.afterSaleStatus)" class="deadline">
+            售后处理中，已暂停自动确认收货和放款。
           </p>
         </section>
 
@@ -185,7 +203,7 @@ onMounted(load)
               <template v-if="isBuyer">
                 <el-button v-if="order.tradeStatus === 'pending_payment'" type="primary" @click="pay">去支付</el-button>
                 <el-button v-if="order.tradeStatus === 'pending_payment'" @click="cancel">取消订单</el-button>
-                <el-button v-if="order.tradeStatus === 'pending_confirm'" type="primary" @click="confirmReceipt">
+                <el-button v-if="canConfirmReceipt(order)" type="primary" @click="confirmReceipt">
                   确认收货
                 </el-button>
                 <el-button
@@ -226,9 +244,9 @@ onMounted(load)
               </div>
             </section>
 
-            <section v-if="order.delivery" class="surface panel">
-              <h2>交付记录</h2>
-              <el-descriptions :column="1" border size="small">
+            <section v-if="order.delivery || order.tradeStatus === 'pending_delivery'" class="surface panel">
+              <h2>{{ order.tradeStatus === 'pending_delivery' ? '交付安排' : '交付记录' }}</h2>
+              <el-descriptions v-if="order.delivery" :column="1" border size="small">
                 <el-descriptions-item v-if="order.delivery.agreeTime" label="约定时间">
                   {{ formatTime(order.delivery.agreeTime) }}
                 </el-descriptions-item>
@@ -241,14 +259,20 @@ onMounted(load)
                 <el-descriptions-item v-if="order.delivery.inboundTime" label="入库时间">
                   {{ formatTime(order.delivery.inboundTime) }}
                 </el-descriptions-item>
-                <el-descriptions-item v-if="order.delivery.pickupCode" label="取件码">
+                <el-descriptions-item v-if="isBuyer && order.tradeStatus === 'pending_delivery' && order.delivery.pickupCode" label="取件码">
                   {{ order.delivery.pickupCode }}
                 </el-descriptions-item>
                 <el-descriptions-item v-if="order.delivery.outboundTime" label="出库时间">
                   {{ formatTime(order.delivery.outboundTime) }}
                 </el-descriptions-item>
               </el-descriptions>
-              <p v-if="!order.delivery" class="muted">暂无交付记录</p>
+              <DeliveryActions
+                v-if="order.tradeStatus === 'pending_delivery' && order.afterSaleStatus === 'none' && (isBuyer || isSeller)"
+                :key="order.id"
+                :order="order"
+                :is-buyer="isBuyer"
+                @refresh="load"
+              />
             </section>
 
             <el-alert

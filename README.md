@@ -125,12 +125,13 @@ DB_HOST=127.0.0.1 DB_PORT=3306 DB_USERNAME=root DB_PASSWORD='<你的 MySQL 密�
 
 Flyway 启动时按顺序执行：`db/migration/V1__schema.sql`（21 张表）、`V2__seed.sql`（平台账户 / 分类 / 自提点）、`db/demo/V3__demo_seed.sql`（仅 dev 环境加载的演示数据）、`V4__payment_account_identifier.sql`（支付流水唯一键修正）、`V5__aftersale_and_exchange_plan.sql`（售后原因列 / 置换方案约束）。演示账号的密码占位 `{demo}` 会由 dev 环境下的 `DemoDataInitializer` 用 BCrypt 回填为 `123456`。
 
-> 如果之前跑过旧版 `V3__demo_seed.sql`，Flyway 可能报 checksum mismatch。开发库直接删库重建即可：
+> 如果旧版 `V3__demo_seed.sql` 引起 Flyway 校验失败，先核对连接的数据库和迁移版本。**删库会清空全部数据**，请保留原库。需要重新演示时，在本机 MySQL 上新建一个空库，选择未使用过的库名。
 >
 > ```sql
-> DROP DATABASE shiguangji;
-> CREATE DATABASE shiguangji DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci;
+> CREATE DATABASE shiguangji_demo DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci;
 > ```
+>
+> 在启动后端的终端将 `DB_NAME` 设为新库名（PowerShell 用 `$env:DB_NAME = 'shiguangji_demo'`，Bash 用 `export DB_NAME=shiguangji_demo`），再运行上面的启动命令。仅在本地开发环境使用演示数据。
 
 ### 3. 启动前端
 
@@ -170,7 +171,23 @@ VITE_PROXY_TARGET=http://127.0.0.1:18080 npm run dev
 
 密码均为 `123456`。
 
-### 4. 数据库变更
+### 4. 验收一笔交易
+
+本地开发库首次加载演示数据后，关闭 mock，分别用普通窗口和隐私窗口登录 `student`（买家）与 `seller`（卖家）。两人可在「我的订单」切换买卖视角。操作后，另一方在订单详情点击「刷新进度」查看更新。
+
+| 交付方式 | 买家下单并支付 | 卖家操作 | 买家操作 |
+|---|---|---|---|
+| 当面交易 | 选择《高等数学》第七版上册 | 点「约定面交」，填写时间、地点并保存 | 验货后点「确认已面交」，再点「确认收货」 |
+| 自提点自提 | 选择《活着》，选好自提点 | 实际送达后点「确认送达自提点」 | 凭取件码取件，点「确认已取件」，再点「确认收货」 |
+
+确认交付后，订单应显示「待确认」，此时货款仍由平台托管。确认收货后，检查卖家钱包是否到账、物品履历是否新增成交记录，以及买家能否提交评价。面交目前由买家手动确认，扫码核验尚未接入。
+
+### 5. 回归测试
+
+- 在 `backend/` 运行 `mvn test`，验证交付条件、售后处理、自动确认和账本逻辑。
+- 在 `frontend/` 运行 `npm test`，验证买卖双方的交付操作、取件码与售后状态。测试使用本地 mock 数据，无需启动数据库。运行 `npm run build` 检查类型并打包。
+
+### 6. 数据库变更
 
 新增 Flyway 脚本 `V{n}__{描述}.sql`，只增不改；已执行过的脚本不能再修改。
 

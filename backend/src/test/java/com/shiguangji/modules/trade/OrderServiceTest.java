@@ -3,6 +3,7 @@ package com.shiguangji.modules.trade;
 import com.shiguangji.common.config.AppProperties;
 import com.shiguangji.common.entity.AppUser;
 import com.shiguangji.common.entity.Arbitration;
+import com.shiguangji.common.entity.DeliveryRecord;
 import com.shiguangji.common.entity.Item;
 import com.shiguangji.common.entity.ItemHistory;
 import com.shiguangji.common.entity.TradeOrder;
@@ -193,6 +194,86 @@ class OrderServiceTest {
                         && arbitration.getEvidence().contains("描述不符")));
         verify(orderMapper).updateById(org.mockito.ArgumentMatchers.<TradeOrder>argThat(
                 updated -> "arbitrating".equals(updated.getAfterSaleStatus())));
+    }
+
+    @Test
+    void meetup_requiresValidTimeAndPlace() {
+        TradeOrder order = deliveryOrder("meetup", 5L);
+        assertThrows(BizException.class, () -> service.meetup(order.getOrderNo(),
+                new OrderService.MeetupRequest("2026-02-30 15:00", "图书馆")));
+        assertThrows(BizException.class, () -> service.meetup(order.getOrderNo(),
+                new OrderService.MeetupRequest("2026-12-20 15:00", "  ")));
+        verifyNoInteractions(deliveryMapper, notificationService);
+    }
+
+    @Test
+    void verify_requiresBuyerAndAnAppointment() {
+        TradeOrder order = deliveryOrder("meetup", 5L);
+        assertThrows(BizException.class, () -> service.verify(order.getOrderNo()));
+        verifyNoInteractions(deliveryMapper);
+        when(userService.current()).thenReturn(user(3L, "买家"));
+        assertThrows(BizException.class, () -> service.verify(order.getOrderNo()));
+        assertEquals("pending_delivery", order.getTradeStatus());
+        verifyNoInteractions(ledgerService, notificationService);
+    }
+
+    @Test
+    void inbound_retryKeepsOriginalPickupCode() {
+        TradeOrder order = deliveryOrder("pickup", 5L);
+        DeliveryRecord record = new DeliveryRecord();
+        record.setDeliveryId(1L);
+        record.setInboundTime(LocalDateTime.now().minusMinutes(1));
+        record.setPickupCode("008321");
+        when(deliveryMapper.selectOne(any())).thenReturn(record);
+
+        service.inbound(order.getOrderNo());
+
+        assertEquals("008321", record.getPickupCode());
+        assertEquals("pending_delivery", order.getTradeStatus());
+        verify(deliveryMapper, never()).updateById(any(DeliveryRecord.class));
+        verifyNoInteractions(notificationService);
+    }
+
+    @Test
+    void outbound_beforeArrivalDoesNotStartCountdown() {
+        TradeOrder order = deliveryOrder("pickup", 3L);
+        assertThrows(BizException.class, () -> service.outbound(order.getOrderNo()));
+        assertEquals("pending_delivery", order.getTradeStatus());
+        verifyNoInteractions(notificationService, ledgerService);
+    }
+
+    @Test
+    void disputeBlocksBothManualAndAutomaticPayout() {
+        TradeOrder order = deliveryOrder("meetup", 3L);
+        order.setTradeStatus("pending_confirm");
+        order.setConfirmDeadline(LocalDateTime.now().minusSeconds(1));
+        for (String status : new String[]{"refunding", "arbitrating"}) {
+            order.setAfterSaleStatus(status);
+            assertThrows(BizException.class, () -> service.confirm(order.getOrderNo()));
+            service.completeBySystem(order.getOrderNo());
+        }
+        assertEquals("pending_confirm", order.getTradeStatus());
+        verifyNoInteractions(ledgerService, historyMapper);
+    }
+
+    @Test
+    void autoConfirm_rechecksDeadlineAndCancellationAfterLock() {
+        TradeOrder order = deliveryOrder("meetup", 3L);
+        order.setTradeStatus("pending_confirm");
+        order.setConfirmDeadline(LocalDateTime.now().plusMinutes(1));
+        service.completeBySystem(order.getOrderNo());
+        order.setTradeStatus("cancelled");
+        order.setConfirmDeadline(LocalDateTime.now().minusMinutes(1));
+        service.completeBySystem(order.getOrderNo());
+        verifyNoInteractions(ledgerService, historyMapper);
+    }
+
+    private TradeOrder deliveryOrder(String method, Long actorId) {
+        TradeOrder order = order("SO20261201007", "normal", BigDecimal.TEN, "pending_delivery");
+        order.setDeliveryMethod(method);
+        when(userService.current()).thenReturn(user(actorId, "测试用户"));
+        when(orderMapper.lockByOrderNo(order.getOrderNo())).thenReturn(order);
+        return order;
     }
 
     private static TradeOrder order(String orderNo, String type, BigDecimal amount, String tradeStatus) {
