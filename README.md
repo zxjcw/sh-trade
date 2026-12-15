@@ -99,21 +99,38 @@ CREATE DATABASE shiguangji
 
 ```bash
 cd backend
-# 本机 MySQL 的 root 密码通过环境变量传入，不要写进仓库
-DB_PASSWORD=<你的密码> mvn spring-boot:run
+mvn -DskipTests package
 ```
 
 Windows PowerShell：
 
 ```powershell
-$env:DB_PASSWORD = '<你的密码>'
-mvn spring-boot:run
+$env:DB_HOST = '127.0.0.1'
+$env:DB_PORT = '3306'
+$env:DB_USERNAME = 'root'
+$env:DB_PASSWORD = '<你的 MySQL 密码>'
+java -jar target\shiguangji-backend-0.1.0-SNAPSHOT.jar
+```
+
+Git Bash / macOS / Linux：
+
+```bash
+DB_HOST=127.0.0.1 DB_PORT=3306 DB_USERNAME=root DB_PASSWORD='<你的 MySQL 密码>' \
+  java -jar target/shiguangji-backend-0.1.0-SNAPSHOT.jar
 ```
 
 - 服务地址：http://localhost:8080
 - Swagger UI：http://localhost:8080/swagger-ui.html
+- 如果 8080 被占用，追加 `SERVER_PORT=18080`（PowerShell 用 `$env:SERVER_PORT='18080'`）
 
 Flyway 启动时按顺序执行：`db/migration/V1__schema.sql`（21 张表）、`V2__seed.sql`（平台账户 / 分类 / 自提点）、`db/demo/V3__demo_seed.sql`（仅 dev 环境加载的演示数据）、`V4__payment_account_identifier.sql`（支付流水唯一键修正）、`V5__aftersale_and_exchange_plan.sql`（售后原因列 / 置换方案约束）。演示账号的密码占位 `{demo}` 会由 dev 环境下的 `DemoDataInitializer` 用 BCrypt 回填为 `123456`。
+
+> 如果之前跑过旧版 `V3__demo_seed.sql`，Flyway 可能报 checksum mismatch。开发库直接删库重建即可：
+>
+> ```sql
+> DROP DATABASE shiguangji;
+> CREATE DATABASE shiguangji DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci;
+> ```
 
 ### 3. 启动前端
 
@@ -123,14 +140,35 @@ npm install
 npm run dev
 ```
 
-打开 http://localhost:5173，开发服务器已把 `/api` 代理到 8080。前端默认启用 mock（`frontend/.env.development` 中 `VITE_USE_MOCK=true`），不启动后端也能完整浏览。要接真实后端，**不用改任何前端文件**，用环境变量覆盖即可：
+打开 http://localhost:5173，开发服务器已把 `/api` 和 `/uploads` 代理到 8080。前端默认启用 mock（`frontend/.env.development` 中 `VITE_USE_MOCK=true`），不启动后端也能完整浏览。
+
+要接真实后端，推荐新建 `frontend/.env.development.local`（已被 Git 忽略，不会提交）：
+
+```dotenv
+VITE_USE_MOCK=false
+```
+
+然后 `npm run dev`。如果后端不是 8080：
+
+```powershell
+$env:VITE_PROXY_TARGET = 'http://127.0.0.1:18080'; npm run dev
+```
 
 ```bash
-# PowerShell
-$env:VITE_USE_MOCK = 'false'; npm run dev
-# bash
-VITE_USE_MOCK=false npm run dev
+VITE_PROXY_TARGET=http://127.0.0.1:18080 npm run dev
 ```
+
+演示账号（真实后端和 mock 都适用）：
+
+| 账号 | 角色 |
+|---|---|
+| `student` | 学生 · 林小满 |
+| `seller` | 学生 · 陈屿 |
+| `suli` / `zhouye` / `guyan` | 其他学生 |
+| `operator` | 运营 |
+| `admin` | 管理员 |
+
+密码均为 `123456`。
 
 ### 4. 数据库变更
 
